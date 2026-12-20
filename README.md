@@ -5,8 +5,8 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** For Docker installs Geoctl finds, records, reports on, starts and stops them; backups and
-upgrades come next. The native Windows install is found and recorded, not yet managed.
+**Status: early development.** For Docker installs Geoctl finds, records, reports on, starts, stops, backs up and restores
+them; upgrades come next. The native Windows install is found and recorded, not yet managed.
 
 ## Install
 
@@ -35,6 +35,8 @@ uv tool install geoctl-cli
 | `geoctl start [--gpu\|--cpu] [--force]` | Starts WebODM: the GPU node when this host has an NVIDIA GPU that Docker can use (one retry, then the CPU node, with the reason recorded), then the splat node |
 | `geoctl stop [--force]`, `geoctl restart [--gpu\|--cpu] [--force]` | Stops (or stops and starts) WebODM and the splat node |
 | `geoctl down [--force]` | Removes WebODM's containers; its data stays |
+| `geoctl backup` | Dumps the database (`pg_dump`, checked with `pg_restore --list`) into the install's backup folder, owner-only, with a copy of WebODM's `.secret_key`; keeps the newest `backup_keep` (5). WebODM must run |
+| `geoctl restore <dump> [--force]` | Replaces the database with a dump: stops the server and worker, restores, starts them. Refused while something is processing |
 | `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing |
 | `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
 | `geoctl config path` | Prints where the settings file is |

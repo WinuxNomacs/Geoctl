@@ -48,7 +48,9 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S", "PTH"]
 # S603/S607: programs (docker, git) are run by name without a shell, on purpose. ASYNC109: a Runner takes a deadline.
-ignore = ["S603", "S607", "ASYNC109"]
+# ASYNC240: quick checks of small local files (a manifest, a dump's existence) don't need a thread; large data never
+# passes through Python (dumps stream between Docker and the file).
+ignore = ["S603", "S607", "ASYNC109", "ASYNC240"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]

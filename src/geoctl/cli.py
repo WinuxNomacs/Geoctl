@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover, doctor
-from geoctl.backends import docker_backup
+from geoctl.backends import docker_backup, docker_upgrade
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
@@ -232,6 +232,83 @@ async def cmd_restore(ctx: Context) -> Result:
     return Result(data=data, lines=[f"restored from {data['restored_from']}"])
 
 
+def check_lines(c: dict[str, Any]) -> list[str]:
+    w, lines = c["webodm"], []
+    if w["status"] == "unknown":
+        lines.append(f"WebODM: could not check ({w['detail']})")
+    elif w["behind"]:
+        lines.append(f"WebODM: {w['behind']} new commit(s) on master ({w['head']} -> {w['master']})")
+    else:
+        lines.append(f"WebODM: up to date ({w['head']}, version {w['version']})")
+    if w.get("db_image_change"):
+        lines.append(
+            f"WebODM's database image changes: {w['db_image_change']} (a Postgres upgrade: geoctl upgrade "
+            "will not do it by itself)"
+        )
+    words = {"up_to_date": "up to date", "update": "newer image available", "unknown": "could not check"}
+    lines += [f"image {i['image']}: {words[i['status']]}" for i in c["images"]]
+    if c["plugins"] == "unknown":
+        lines.append("plugins: could not check (WebODM's plugin index does not answer)")
+    else:
+        for p in c["plugins"]:
+            if p["status"] == "update":
+                lines.append(f"plugin {p['id']}: {p['installed']} -> {p['available']}")
+            elif p["status"] == "needs_newer_webodm":
+                lines.append(f"plugin {p['id']}: {p['available']} available, but it needs WebODM {p['needs']}")
+            elif p["status"] == "not_in_index":
+                lines.append(f"plugin {p['id']} {p['installed']}: not in WebODM's plugin index")
+            else:
+                lines.append(f"plugin {p['id']}: up to date ({p['installed']})")
+    if "splatnode" in c:
+        lines.append(f"splat node {c['splatnode']['image']}: {words[c['splatnode']['status']]}")
+    if c["unknown"]:
+        lines.append(f"{c['updates']} update(s) found; {c['unknown']} source(s) could not be checked")
+    elif c["updates"]:
+        lines.append(f"{c['updates']} update(s): geoctl upgrade applies them")
+    else:
+        lines.append("everything is up to date")
+    return lines
+
+
+async def cmd_check(ctx: Context) -> Result:
+    c = await docker_upgrade.Upgrader(ctx.backend()).check()
+    return Result(data=c, lines=check_lines(c))
+
+
+async def cmd_upgrade(ctx: Context) -> Result:
+    b = ctx.backend()
+    r = await docker_upgrade.Upgrader(b).upgrade(ctx.args.force)
+    lines = [
+        f"WebODM: {r['from'][:8]} -> {r['to'][:8]}" + (f", version {r['version']}" if r.get("version") else "")
+        if r["webodm_changed"]
+        else "WebODM and its images were already up to date"
+    ]
+    lines += [f"plugin {p}" for p in r["plugins"]]
+    lines.append(f"upgrade done (backup: {r['backup']})")
+    return Result(data=r, lines=lines, warnings=b.warnings if ctx.as_json else [])
+
+
+async def cmd_rollback(ctx: Context) -> Result:
+    r = await docker_upgrade.Upgrader(ctx.backend()).rollback(ctx.args.force)
+    return Result(data=r, lines=[f"rolled back to commit {r['rolled_back_to'][:8]}"])
+
+
+async def cmd_plugin_install(ctx: Context) -> Result:
+    b = ctx.backend()
+    r = await docker_upgrade.Upgrader(b).plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
+    word = "updated" if r["upgraded"] else "installed"
+    return Result(
+        data=r,
+        lines=[f"plugin {r['name']} {word} (backup first: {r['backup']})"],
+        warnings=b.warnings if ctx.as_json else [],
+    )
+
+
+async def cmd_splatnode(ctx: Context) -> Result:
+    r = await docker_upgrade.Upgrader(ctx.backend()).splatnode(ctx.args.splat_command, ctx.args.splat_args)
+    return Result(data=r, lines=[r["output"].rstrip("\n")])
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -311,6 +388,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("dump", help="the dump file, from geoctl backup")
     p.set_defaults(handler=cmd_restore)
 
+    p = sub.add_parser("check", parents=[common], help="what is newer: WebODM, its images, plugins, the splat node")
+    p.set_defaults(handler=cmd_check)
+    p = sub.add_parser(
+        "upgrade",
+        parents=[common, force],
+        help="back up, then upgrade WebODM, its plugins and the splat node (rolls back if it fails)",
+    )
+    p.set_defaults(handler=cmd_upgrade)
+    p = sub.add_parser("rollback", parents=[common, force], help="go back to before the last upgrade")
+    p.set_defaults(handler=cmd_rollback)
+    p = sub.add_parser("plugin", parents=[common], help="install or update a plugin")
+    plugin_sub = p.add_subparsers(dest="plugin_command", metavar="<what>", parser_class=_Parser, required=True)
+    q = plugin_sub.add_parser(
+        "install",
+        parents=[common, force],
+        help="from WebODM's plugin index (by id) or a zip; backs up first, restarts once",
+    )
+    q.add_argument("target", help="the plugin's id in WebODM's plugin index, or a .zip file")
+    q.add_argument("--sha256", help="the zip's expected SHA-256 (the index gives its own)")
+    q.set_defaults(handler=cmd_plugin_install)
+    p = sub.add_parser("splatnode", parents=[common], help="SplatMe's splat node: runs SplatMe's splatnode.sh")
+    p.add_argument("splat_command", choices=["install", "upgrade", "status", "connect", "uninstall"])
+    p.add_argument("splat_args", nargs=argparse.REMAINDER, help="passed on to splatnode.sh")
+    p.set_defaults(handler=cmd_splatnode)
+
     p = sub.add_parser("doctor", parents=[common], help="check an install's health and suggest fixes (read-only)")
     p.set_defaults(handler=cmd_doctor)
 
@@ -328,8 +430,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _own_options(args: argparse.Namespace) -> None:
+    """`splatnode` passes what follows it to splatnode.sh: Geoctl's own options among it are taken back out."""
+    rest, kept = list(getattr(args, "splat_args", None) or []), []
+    while rest:
+        a = rest.pop(0)
+        if a == "--json":
+            args.json = True
+        elif a in ("--config", "--install") and rest:
+            setattr(args, a[2:], rest.pop(0))
+        elif a.startswith(("--config=", "--install=")):
+            key, _, value = a[2:].partition("=")
+            setattr(args, key, value)
+        else:
+            kept.append(a)
+    if hasattr(args, "splat_args"):
+        args.splat_args = kept
+
+
 def _command_name(args: argparse.Namespace) -> str:
-    return " ".join(w for w in (getattr(args, "command", None), getattr(args, "config_command", None)) if w)
+    words = (
+        getattr(args, "command", None),
+        getattr(args, "config_command", None),
+        getattr(args, "plugin_command", None),
+    )
+    return " ".join(w for w in words if w)
 
 
 def main(
@@ -347,6 +472,8 @@ def main(
     except _UsageError as e:
         emit_error("", GeoctlError("usage", str(e)), as_json, out, err)
         return EXIT_USAGE
+    _own_options(args)
+    as_json = as_json or bool(getattr(args, "json", False))
     handler: Handler | None = getattr(args, "handler", None)
     if handler is None:
         parser.print_help(out or sys.stdout)

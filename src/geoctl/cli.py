@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover, doctor
-from geoctl.backends import docker_backup, docker_upgrade
+from geoctl.backends import docker_backup, docker_install, docker_upgrade
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
@@ -309,6 +309,29 @@ async def cmd_splatnode(ctx: Context) -> Result:
     return Result(data=r, lines=[r["output"].rstrip("\n")])
 
 
+async def cmd_install(ctx: Context) -> Result:
+    cfg = ctx.load_config()
+    a = ctx.args
+    r = await docker_install.install(
+        ctx.runner,
+        cfg,
+        a.name,
+        Path(a.folder),
+        data_dir=Path(a.data_dir) if a.data_dir else None,
+        port=a.port,
+        say=None if ctx.as_json else ctx.progress,
+    )
+    word = "cloned into" if r["cloned"] else "found at"
+    return Result(
+        data=r,
+        lines=[
+            f"WebODM {word} {r['install']['webodm_dir']}, data in "
+            f"{Path(r['install']['media_dir']).parent}, managed as {r['name']}.",
+            f"Next: geoctl start --install {r['name']}",
+        ],
+    )
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -358,6 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--backup-dir", help="where its database backups go (default: Geoctl's data folder)")
     p.add_argument("--log-dir", help="where Geoctl logs what it does to it (default: Geoctl's data folder)")
     p.set_defaults(handler=cmd_adopt)
+
+    p = sub.add_parser("install", parents=[common], help="a new Docker install: clone WebODM, make its data folders")
+    p.add_argument("folder", help="where WebODM's code goes (an existing checkout is used as it is)")
+    p.add_argument("--name", default="webodm", help="the name to manage it as (default: webodm)")
+    p.add_argument("--data-dir", help="where its media, database, backups and logs go (default: <folder>-data)")
+    p.add_argument("--port", type=int, default=8000, help="the web port (default 8000)")
+    p.set_defaults(handler=cmd_install)
 
     p = sub.add_parser("status", parents=[common], help="what runs, what is processed, which versions (read-only)")
     p.set_defaults(handler=cmd_status)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from geoctl import __version__, config
+from geoctl import __version__, adopt, config, discover
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
 
@@ -50,6 +50,53 @@ async def cmd_config_path(ctx: Context) -> Result:
     )
 
 
+async def cmd_discover(ctx: Context) -> Result:
+    cfg = ctx.load_config()
+    found, warnings = await discover.discover(ctx.runner)
+    result = Result(data={"installs": []}, warnings=warnings)
+    for f in found:
+        item = f.to_dict()
+        item["managed_as"] = adopt.managed_name(cfg, f) if f.kind != "splatnode" else None
+        result.data["installs"].append(item)
+        where = f"{f.kind} {f.id}" + (f" in {f.location}" if f.location != f.id else "")
+        extra = []
+        if f.kind == "docker":
+            extra.append(f"port {f.details.get('port')}")
+            extra.append("GPU node" if f.details.get("gpu") else "CPU node")
+        if f.details.get("version"):
+            extra.append(f"version {f.details['version']}")
+        managed = f", managed as {item['managed_as']}" if item["managed_as"] else ""
+        result.lines.append(f"{where}: {f.state}" + (" (" + ", ".join(extra) + ")" if extra else "") + managed)
+        result.lines += [f"  note: {n}" for n in f.notes]
+    if not found:
+        result.lines.append("No WebODM install found on this machine.")
+    return result
+
+
+async def cmd_adopt(ctx: Context) -> Result:
+    cfg = ctx.load_config()
+    found, warnings = await discover.discover(ctx.runner)
+    stack = adopt.pick(found, ctx.args.target)
+    already = adopt.managed_name(cfg, stack)
+    if already:
+        raise GeoctlError("already_managed", f"{stack.id} is already managed as {already}")
+    name = ctx.args.name or stack.id.replace(" ", "-").rsplit("\\", 1)[-1].lower()
+    if name in cfg.installs:
+        raise GeoctlError("name_taken", f"an install named {name} exists already: choose another with --name")
+    install = adopt.install_from(
+        found, stack, name, backup_dir=ctx.args.backup_dir or "", log_dir=ctx.args.log_dir or ""
+    )
+    cfg.installs[name] = install
+    config.save(cfg)
+    lines = [f"Adopted {stack.kind} {stack.id} as {name}; settings in {cfg.path}."]
+    lines += [f"  {k} = {v}" for k, v in install.to_table().items() if v not in ("", None)]
+    return Result(
+        data={"name": name, "install": install.to_table(), "config": str(cfg.path)},
+        lines=lines,
+        warnings=warnings + stack.notes,
+    )
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -81,6 +128,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("installs", parents=[common], help="list the installs Geoctl manages")
     p.set_defaults(handler=cmd_installs)
+
+    p = sub.add_parser("discover", parents=[common], help="find the WebODM installs on this machine (read-only)")
+    p.set_defaults(handler=cmd_discover)
+
+    p = sub.add_parser(
+        "adopt", parents=[common], help="manage an install discover found (writes only Geoctl's settings)"
+    )
+    p.add_argument("target", help="the install's id or folder, as discover shows it")
+    p.add_argument("--name", help="the name to manage it as (default: from its id)")
+    p.add_argument("--backup-dir", help="where its database backups go (default: Geoctl's data folder)")
+    p.add_argument("--log-dir", help="where Geoctl logs what it does to it (default: Geoctl's data folder)")
+    p.set_defaults(handler=cmd_adopt)
 
     p = sub.add_parser("config", parents=[common], help="Geoctl's settings file")
     config_sub = p.add_subparsers(dest="config_command", metavar="<what>", parser_class=_Parser, required=True)

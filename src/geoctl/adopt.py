@@ -1,0 +1,71 @@
+"""Turning an install `discover` found into settings Geoctl can manage it with. Changes nothing in the install."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from geoctl.config import Config, Install, default_data_dir
+from geoctl.discover import Found
+from geoctl.output import GeoctlError
+
+# The native app's own web port when it runs with its window (resources/app/main.js).
+NATIVE_PORT = 29800
+
+
+def managed_name(cfg: Config, found: Found) -> str | None:
+    """The name of the install in the settings that is this one, if any."""
+    for name, install in cfg.installs.items():
+        if install.kind == found.kind and install.webodm_dir == found.location:
+            return name
+    return None
+
+
+def pick(found: list[Found], wanted: str) -> Found:
+    """The found install named by its id (Compose project or folder) or its location."""
+    matches = [f for f in found if f.kind != "splatnode" and wanted in (f.id, f.location)]
+    if not matches:
+        ids = ", ".join(f.id for f in found if f.kind != "splatnode") or "none"
+        raise GeoctlError("not_found", f"no WebODM install {wanted!r} on this machine (found: {ids})")
+    if len(matches) > 1:
+        raise GeoctlError("ambiguous", f"{wanted!r} names several installs: give the folder instead")
+    return matches[0]
+
+
+def splatnode_for(found: list[Found], stack: Found) -> Found | None:
+    """The splat node that joined this stack's Docker network, if one did."""
+    network = stack.details.get("network")
+    return next(
+        (f for f in found if f.kind == "splatnode" and network and network in f.details.get("networks", [])), None
+    )
+
+
+def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str = "", log_dir: str = "") -> Install:
+    data = default_data_dir(name)
+    if stack.kind == "docker":
+        node = splatnode_for(found, stack)
+        install = Install(
+            name=name,
+            kind="docker",
+            webodm_dir=stack.location,
+            media_dir=stack.details.get("media_dir", ""),
+            db_dir=stack.details.get("db_dir", ""),
+            port=stack.details.get("port") or 8000,
+            gpu="auto",
+            splatnode_dir=node.location if node else "",
+        )
+    elif stack.kind == "windows-native":
+        data_dir = stack.details["data_dir"]
+        install = Install(
+            name=name,
+            kind="windows-native",
+            webodm_dir=stack.location,
+            media_dir=data_dir + "\\media",
+            db_dir=data_dir + "\\db",
+            port=NATIVE_PORT,
+        )
+    else:
+        raise GeoctlError("not_webodm", f"{stack.id} is a {stack.kind}, not a WebODM install")
+    install.backup_dir = backup_dir or str(Path(data) / "backups")
+    install.log_dir = log_dir or str(Path(data) / "logs")
+    install.check()
+    return install

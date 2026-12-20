@@ -5,8 +5,8 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** Geoctl finds installs, records them and reports on Docker ones; it does not start, stop
-or change them yet. The native Windows install is found and recorded, not yet managed.
+**Status: early development.** For Docker installs Geoctl finds, records, reports on, starts and stops them; backups and
+upgrades come next. The native Windows install is found and recorded, not yet managed.
 
 ## Install
 
@@ -32,6 +32,9 @@ uv tool install geoctl-cli
 | `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
 | `geoctl installs` | Lists the installs Geoctl manages |
 | `geoctl status [--install N]` | What runs, the WebODM version and commit, the processing node (GPU or CPU, and why), the splat node, what is being processed, the containers (read-only) |
+| `geoctl start [--gpu\|--cpu] [--force]` | Starts WebODM: the GPU node when this host has an NVIDIA GPU that Docker can use (one retry, then the CPU node, with the reason recorded), then the splat node |
+| `geoctl stop [--force]`, `geoctl restart [--gpu\|--cpu] [--force]` | Stops (or stops and starts) WebODM and the splat node |
+| `geoctl down [--force]` | Removes WebODM's containers; its data stays |
 | `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing |
 | `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
 | `geoctl config path` | Prints where the settings file is |
@@ -44,6 +47,12 @@ Every command takes `--json`, to print one JSON object for a program to read:
 ```
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused (such as a stop while a task is processing).
+
+`stop`, `restart` and `down` refuse while WebODM processes a task or the splat node trains, and when they cannot tell;
+`--force` goes on and interrupts the work. `start` refuses while another stack holds WebODM's fixed container names or
+another program has the port. It starts WebODM with Docker Compose and upstream's Compose files, the way upstream's
+`webodm.sh` does, so it needs no bash. Options of `webodm.sh` that Geoctl does not handle yet (SSL, a settings file,
+worker limits, IPv6) are refused rather than dropped.
 
 ## What `discover` finds
 

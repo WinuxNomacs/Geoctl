@@ -223,7 +223,11 @@ class Doctor:
             killed = [s for s, code in codes.items() if code in (137, 143)]
             why = (
                 f"all stopped together at {when}: Docker or the machine was shut down"
-                + (f" ({', '.join(killed)} did not stop in time and were killed)" if killed else "")
+                + (
+                    f" ({', '.join(killed)} were killed after Docker's stop grace period, as they also are on a normal stop)"
+                    if killed
+                    else ""
+                )
                 if together
                 else f"all stopped (last at {when})"
             )
@@ -376,7 +380,7 @@ class Doctor:
         elif health == "unhealthy":
             self.add("splatnode", "problem", "the splat node runs but is unhealthy", "geoctl splatnode status")
         else:
-            self.add("splatnode", "ok", f"the splat node {self.b.describe(node)}")
+            self.add("splatnode", "ok", f"the splat node is {self.b.describe(node)}")
 
     async def check_busy(self, containers: dict[str, dict[str, Any]]) -> None:
         busy = await self.b.busy(containers)

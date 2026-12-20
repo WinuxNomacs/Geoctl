@@ -7,17 +7,24 @@ stack on the same engine may use the same names, and `docker inspect <name>` als
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import json
 import re
+import secrets
+import socket
+import sys
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from geoctl.config import Install
-from geoctl.output import GeoctlError
+from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
 
 P = "com.docker.compose."
@@ -29,6 +36,27 @@ BUSY_PY = """from django.db.models import Q
 from app.models import Task
 from nodeodm import status_codes as s
 print("BUSY", Task.objects.filter(Q(status__in=[s.QUEUED, s.RUNNING]) | Q(pending_action__isnull=False)).count())"""
+
+
+# --- running it: start, stop, restart, down ----------------------------------------------------------------------
+
+GPU_FILE = "docker-compose.nodeodx.gpu.nvidia.yml"
+CPU_FILE = "docker-compose.nodeodx.yml"
+# Compose files upstream's webodm.sh adds for options Geoctl does not handle yet (their settings live only in the
+# environment of the shell that started them, so they cannot be read back from the containers).
+UNSUPPORTED_FILES = (
+    "docker-compose.dev.yml",
+    "docker-compose.ssl.yml",
+    "docker-compose.ssl-manual.yml",
+    "docker-compose.settings.yml",
+    "docker-compose.worker-memory.yml",
+    "docker-compose.worker-cpu.yml",
+    "docker-compose.ipv6.yml",
+    "docker-compose.nodeodx.volume.yml",
+)
+# `docker compose up` may pull images first: a long deadline, not none.
+COMPOSE_UP_TIMEOUT = 3600
+COMPOSE_TIMEOUT = 600
 
 
 @dataclass
@@ -71,13 +99,38 @@ def _http_get(url: str, timeout: float, headers: dict[str, str] | None = None) -
 HttpGet = Callable[[str, float, dict[str, str] | None], tuple[int | None, str]]
 
 
+def _listening(port: int) -> bool:
+    """Whether something accepts connections on this port of this machine."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
 class DockerBackend:
-    def __init__(self, install: Install, runner: Runner, http: HttpGet = _http_get) -> None:
+    def __init__(
+        self,
+        install: Install,
+        runner: Runner,
+        http: HttpGet = _http_get,
+        say: Callable[[str], None] | None = None,
+        warn: Callable[[str], None] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        platform: str = sys.platform,
+    ) -> None:
         if install.kind != "docker":
             raise GeoctlError("wrong_kind", f"install {install.name} is a {install.kind} install, not a Docker one")
         self.install = install
         self.runner = runner
         self.http = http
+        self.say = say or (lambda _: None)
+        self.warn = warn or (lambda _: None)
+        self.sleep = sleep
+        self.clock = clock
+        self.platform = platform
+        self.warnings: list[str] = []
         self.project = install.compose_project
         self.url = f"http://127.0.0.1:{install.port}/"
 
@@ -308,3 +361,314 @@ class DockerBackend:
             raise GeoctlError("docker", f"docker logs failed: {done.stderr.strip()}")
         # Docker writes the container's stderr to stderr: keep both, as the container wrote them.
         return done.stdout + done.stderr
+
+    # --- running it -----------------------------------------------------------------------------------------------
+
+    def log_action(self, line: str) -> None:
+        """One line per action in the install's log folder, as wo.sh's wo.log."""
+        try:
+            Path(self.install.log_dir).mkdir(parents=True, exist_ok=True)
+            with (Path(self.install.log_dir) / "geoctl.log").open("a", encoding="utf-8") as f:
+                f.write(f"{datetime.now().astimezone().isoformat(timespec='seconds')} {line}\n")
+        except OSError as e:
+            self.note(f"could not write to {self.install.log_dir}/geoctl.log: {e}")
+
+    def note(self, warning: str) -> None:
+        self.warnings.append(warning)
+        self.warn(warning)
+
+    def save_mode_state(self, state: str) -> None:
+        try:
+            Path(self.install.log_dir).mkdir(parents=True, exist_ok=True)
+            (Path(self.install.log_dir) / "gpu-mode").write_text(state + "\n", encoding="utf-8")
+        except OSError as e:
+            self.note(f"could not write {self.install.log_dir}/gpu-mode: {e}")
+
+    def secret_key(self) -> str:
+        """WebODM's Django secret, from the checkout's .secret_key; made once when missing, as webodm.sh does. It is
+        handed to Compose in the environment only: never on a command line, never printed."""
+        path = Path(self.install.webodm_dir) / ".secret_key"
+        if path.exists():
+            return path.read_text(encoding="utf-8").strip()
+        key = base64.b64encode(secrets.token_bytes(50)).decode()
+        path.write_text(key + "\n", encoding="utf-8")
+        with contextlib.suppress(OSError):
+            path.chmod(0o600)
+        self.say(f"made a secret key in {path}")
+        return key
+
+    def compose_args(self, mode: str, *args: str) -> list[str]:
+        node_file = GPU_FILE if mode == "gpu" else CPU_FILE
+        return ["docker", "compose", "-p", self.project, "-f", "docker-compose.yml", "-f", node_file, *args]
+
+    async def compose(self, mode: str, *args: str, timeout: float = COMPOSE_TIMEOUT) -> Completed:
+        env = {
+            "WO_PORT": str(self.install.port),
+            "WO_MEDIA_DIR": self.install.media_dir,
+            "WO_DB_DIR": self.install.db_dir,
+        }
+        if args[:1] == ("up",):
+            env["WO_SECRET_KEY"] = self.secret_key()
+        if self.platform == "win32":
+            env["COMPOSE_CONVERT_WINDOWS_PATHS"] = "1"
+        cmd = self.compose_args(mode, *args)
+        self.say(" ".join(cmd))
+        return await self.runner.run(cmd, timeout=timeout, cwd=self.install.webodm_dir, env=env)
+
+    async def wait_for(self, seconds: float, check: Callable[[], Awaitable[bool]]) -> bool:
+        deadline = self.clock() + seconds
+        while True:
+            if await check():
+                return True
+            if self.clock() >= deadline:
+                return False
+            await self.sleep(self.install.poll_interval)
+
+    async def require_idle(self, what: str, force: bool) -> None:
+        if force:
+            return
+        busy = await self.busy()
+        if not busy.known:
+            raise Refused(
+                "busy_unknown", f"cannot tell whether WebODM is processing something; {what} anyway with --force"
+            )
+        if busy.reasons:
+            raise Refused(
+                "busy",
+                f"WebODM is busy: {'; '.join(busy.reasons)}. {what} would interrupt it: wait until "
+                "it is done, or use --force",
+            )
+
+    def require_checkout(self) -> None:
+        if not (Path(self.install.webodm_dir) / "webodm.sh").exists():
+            raise GeoctlError("not_installed", f"no WebODM checkout at {self.install.webodm_dir}: run geoctl install")
+
+    async def require_docker(self) -> None:
+        ok, why = await self.docker_ok()
+        if not ok:
+            raise GeoctlError("docker", f"{why}: start Docker Desktop (or the Docker service) and try again")
+
+    async def check_names(self) -> None:
+        bad = []
+        for name in SERVICES:
+            for c in await self.inspect(f"name=^{name}$"):
+                project = c["Config"].get("Labels", {}).get(P + "project", "")
+                if c.get("Name", "").lstrip("/") == name and project != self.project:
+                    bad.append(f"{name} (project {project or 'none'})")
+        if bad:
+            raise Refused(
+                "names",
+                "containers with WebODM's fixed names belong to another stack: "
+                + ", ".join(bad)
+                + ". Only one stock WebODM can run per Docker engine",
+            )
+
+    async def check_port(self) -> None:
+        port = self.install.port
+        ours = {c["Id"] for c in (await self.containers()).values()}
+        for c in await self.inspect(f"publish={port}"):
+            if c["Id"] in ours:
+                return
+            if c.get("State", {}).get("Running"):
+                raise Refused("port", f"port {port} is published by container {c['Name'].lstrip('/')}")
+        if await asyncio.to_thread(_listening, port):
+            raise Refused("port", f"something already listens on port {port}")
+
+    def check_folders(self) -> None:
+        for d in (self.install.media_dir, self.install.db_dir):
+            if not d or not Path(d).is_dir():
+                raise GeoctlError("no_folder", f"{d or '(a data folder)'} does not exist: run geoctl install")
+
+    def check_compose_files(self, containers: dict[str, dict[str, Any]]) -> None:
+        """An adopted stack started with options Geoctl cannot repeat is not restarted without them."""
+        c = containers.get("webapp")
+        files = (c["Config"]["Labels"].get(P + "project.config_files", "") if c else "").replace("\\", "/")
+        used = [f for f in UNSUPPORTED_FILES if "/" + f in files or files.startswith(f)]
+        if used:
+            raise Refused(
+                "options",
+                f"this stack was started with {', '.join(used)}: Geoctl does not handle those "
+                "options yet, and starting it would drop them",
+            )
+
+    async def decide_mode(self, flag: str | None) -> tuple[str, str, str]:
+        """(mode, how, reason): from --gpu/--cpu, then the settings' gpu, then what this host has."""
+        if flag:
+            return flag, "forced", f"--{flag}"
+        if self.install.gpu != "auto":
+            return self.install.gpu, "forced", f"gpu = {self.install.gpu} in the settings"
+        has, reason = await self.detect_gpu()
+        return ("gpu" if has else "cpu"), "auto", reason
+
+    async def start_mode(self, mode: str) -> tuple[bool, str, str]:
+        """compose up, then the node runs and (GPU mode) sees the GPU. (ok, failure reason, GPU name)."""
+        done = await self.compose(mode, "up", "-d", timeout=COMPOSE_UP_TIMEOUT)
+        if not done.ok:
+            tail = (done.stderr.strip().splitlines() or [""])[-1]
+            return False, "docker compose up failed" + (f": {tail}" if tail else ""), ""
+
+        async def node_runs() -> bool:
+            return self.running((await self.containers()).get(NODE))
+
+        if not await self.wait_for(self.install.node_timeout, node_runs):
+            return False, f"{NODE} did not run within {self.install.node_timeout}s", ""
+        if mode == "gpu":
+            containers = await self.containers()
+            if self.node_mode(containers) != "gpu":
+                return False, f"{NODE} was created without a GPU", ""
+            name = await self.node_gpu_name(containers[NODE])
+            if not name:
+                return False, f"nvidia-smi does not work inside {NODE}", ""
+            return True, "", name
+        return True, "", ""
+
+    async def start(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
+        self.require_checkout()
+        await self.require_docker()
+        await self.check_names()
+        await self.check_port()
+        self.check_folders()
+        containers = await self.containers()
+        self.check_compose_files(containers)
+        mode, how, reason = await self.decide_mode(flag)
+        self.say(f"GPU mode: {mode} ({reason})")
+        current = self.node_mode(containers)
+        if current not in ("none", mode):
+            await self.require_idle(f"removing the containers to switch to {mode} mode", force)
+            self.say(f"the containers were created in {current} mode: removing them before starting in {mode} mode")
+            if not (await self.compose(current, "down", "--remove-orphans")).ok:
+                raise GeoctlError("compose", "docker compose down failed")
+        state = mode
+        ok, why, gpu_name = await self.start_mode(mode)
+        if not ok and mode == "gpu":
+            # A GPU start can fail once and work the next time (NVIDIA's container hook was killed once).
+            first = why
+            self.note(f"GPU mode failed: {first}. Trying it once more in {self.install.gpu_retry_delay}s")
+            await self.require_idle("retrying GPU mode (which removes the containers)", force)
+            if not (await self.compose("gpu", "down", "--remove-orphans")).ok:
+                self.note("docker compose down failed")
+            await self.sleep(self.install.gpu_retry_delay)
+            ok, why, gpu_name = await self.start_mode("gpu")
+            if ok:
+                self.log_action(f'start gpu-retry result=ok first-failure="{first}"')
+                self.say("GPU mode worked on the second try")
+        if not ok:
+            if mode == "gpu" and how == "auto":
+                gpu_why = why
+                self.note(f"GPU mode failed: {gpu_why}. Falling back to the CPU node: processing will be much slower")
+                await self.require_idle("falling back to the CPU node (which removes the containers)", force)
+                if not (await self.compose("gpu", "down", "--remove-orphans")).ok:
+                    self.note("docker compose down failed")
+                ok, why, _ = await self.start_mode("cpu")
+                if not ok:
+                    self.log_action(f'start mode=cpu-fallback result=failed reason="{gpu_why}; then {why}"')
+                    raise GeoctlError("start_failed", f"the CPU start failed too: {why} (see geoctl logs)")
+                state, mode = f"cpu-fallback {gpu_why}", "cpu"
+            else:
+                self.log_action(f'start mode={mode} how={how} result=failed reason="{why}"')
+                hint = (
+                    f". GPU mode was forced ({reason}); geoctl start --cpu starts without it" if mode == "gpu" else ""
+                )
+                raise GeoctlError("start_failed", why + hint)
+        self.save_mode_state(state)
+        self.say(
+            f"waiting for {self.url} (up to {self.install.ready_timeout}s; the first start runs database migrations)"
+        )
+
+        async def ready() -> bool:
+            code = await self.url_code()
+            return code is not None and 200 <= code < 400
+
+        if not await self.wait_for(self.install.ready_timeout, ready):
+            self.log_action(f"start mode={state} result=not-ready")
+            raise GeoctlError(
+                "not_ready",
+                f"WebODM did not answer at {self.url} within {self.install.ready_timeout}s. "
+                "The containers are left running: see geoctl logs",
+            )
+        self.log_action(f"start mode={state} result=ok")
+        if state.startswith("cpu-fallback"):
+            self.note("running on the CPU node because GPU mode failed (see above)")
+        splat = await self.start_splatnode()
+        return {"url": self.url, "mode": mode, "state": state, "gpu": gpu_name or None, "splatnode": splat}
+
+    async def start_splatnode(self) -> str:
+        """Starts the splat node after WebODM. Never fails: WebODM runs without it, so trouble is a warning."""
+        if not self.install.splatnode_dir:
+            return "not set up"
+        node = await self.splatnode()
+        if node is None:
+            self.say("splat node: not installed (geoctl splatnode install)")
+            return "not installed"
+        if not self.running(node):
+            done = await self.docker("start", node["Id"], timeout=self.install.node_timeout)
+            if not done.ok:
+                self.log_action("start splatnode result=failed")
+                self.note("the splat node did not start: see geoctl splatnode status (WebODM runs without it)")
+                return "failed"
+        self.say(f"waiting for the splat node to be healthy (up to {self.install.node_timeout}s)")
+
+        async def healthy() -> bool:
+            n = await self.splatnode()
+            return n is not None and self.health(n) in ("healthy", "running")
+
+        if await self.wait_for(self.install.node_timeout, healthy):
+            self.log_action("start splatnode result=ok")
+            return "running"
+        self.log_action("start splatnode result=not-healthy")
+        self.note(f"the splat node runs but is not healthy after {self.install.node_timeout}s")
+        return "not healthy"
+
+    async def stop_splatnode(self) -> bool:
+        node = await self.splatnode()
+        if node is None or not self.running(node):
+            return True
+        if not (await self.docker("stop", node["Id"], timeout=self.install.node_timeout)).ok:
+            self.log_action("stop splatnode result=failed")
+            return False
+        self.log_action("stop splatnode result=ok")
+        self.say("splat node stopped")
+        return True
+
+    async def stop(self, force: bool = False) -> dict[str, Any]:
+        self.require_checkout()
+        await self.require_docker()
+        containers = await self.containers()
+        mode = self.node_mode(containers)
+        node = await self.splatnode()
+        if mode == "none" and not self.running(node):
+            self.say(f"WebODM is not running (no {NODE} in project {self.project})")
+            return {"stopped": False}
+        await self.require_idle("stopping WebODM", force)
+        if mode != "none":
+            if not (await self.compose(mode, "stop")).ok:
+                self.log_action(f"stop mode={mode} result=failed")
+                raise GeoctlError("compose", "docker compose stop failed")
+            self.log_action(f"stop mode={mode} result=ok")
+        if not await self.stop_splatnode():
+            raise GeoctlError(
+                "splatnode", f"WebODM is stopped, but the splat node did not stop within {self.install.node_timeout}s"
+            )
+        return {"stopped": True, "mode": mode}
+
+    async def down(self, force: bool = False) -> dict[str, Any]:
+        self.require_checkout()
+        await self.require_docker()
+        mode = self.node_mode(await self.containers())
+        if mode == "none":
+            mode, _, _ = await self.decide_mode(None)
+        await self.require_idle("removing WebODM's containers", force)
+        if not (await self.compose(mode, "down", "--remove-orphans")).ok:
+            self.log_action(f"down mode={mode} result=failed")
+            raise GeoctlError("compose", "docker compose down failed")
+        self.log_action(f"down mode={mode} result=ok")
+        if not await self.stop_splatnode():
+            raise GeoctlError(
+                "splatnode",
+                f"WebODM's containers are removed, but the splat node did not stop within {self.install.node_timeout}s",
+            )
+        return {"removed": True, "mode": mode}
+
+    async def restart(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
+        await self.stop(force)
+        return await self.start(flag, force)

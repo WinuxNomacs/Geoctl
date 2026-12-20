@@ -21,6 +21,8 @@ class Context:
     args: argparse.Namespace
     config_path: Path
     runner: Runner
+    err: TextIO
+    as_json: bool = False
 
     def load_config(self) -> config.Config:
         return config.load(self.config_path)
@@ -34,7 +36,14 @@ class Context:
             raise GeoctlError(
                 "not_yet", f"{install.name} is a {install.kind} install: Geoctl does not manage those yet"
             )
-        return DockerBackend(install, self.runner)
+        # Progress goes to stderr as it happens, for a person; with --json, warnings go in the result instead.
+        if self.as_json:
+            return DockerBackend(install, self.runner)
+        return DockerBackend(install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w))
+
+    def progress(self, line: str) -> None:
+        self.err.write(f"geoctl: {line}\n")
+        self.err.flush()
 
 
 Handler = Callable[[Context], Coroutine[Any, Any, Result]]
@@ -173,6 +182,43 @@ async def cmd_doctor(ctx: Context) -> Result:
     return Result(data={"findings": [f.to_dict() for f in findings], "summary": counts}, lines=lines)
 
 
+async def _lifecycle(ctx: Context, action: str) -> Result:
+    b = ctx.backend()
+    force, flag = ctx.args.force, getattr(ctx.args, "mode", None)
+    if action == "start":
+        data = await b.start(flag, force)
+    elif action == "restart":
+        data = await b.restart(flag, force)
+    elif action == "stop":
+        data = await b.stop(force)
+    else:
+        data = await b.down(force)
+    if action in ("start", "restart"):
+        where = f"processing on {data['gpu']}" if data["gpu"] else "processing on the CPU"
+        line = f"WebODM is up at {data['url']}, {where}"
+    elif action == "stop":
+        line = "WebODM stopped" if data["stopped"] else "WebODM was not running"
+    else:
+        line = "WebODM's containers are removed (its data is kept)"
+    return Result(data=data, lines=[line], warnings=b.warnings if ctx.as_json else [])
+
+
+async def cmd_start(ctx: Context) -> Result:
+    return await _lifecycle(ctx, "start")
+
+
+async def cmd_stop(ctx: Context) -> Result:
+    return await _lifecycle(ctx, "stop")
+
+
+async def cmd_restart(ctx: Context) -> Result:
+    return await _lifecycle(ctx, "restart")
+
+
+async def cmd_down(ctx: Context) -> Result:
+    return await _lifecycle(ctx, "down")
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -226,6 +272,26 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", parents=[common], help="what runs, what is processed, which versions (read-only)")
     p.set_defaults(handler=cmd_status)
 
+    force = _Parser(add_help=False)
+    force.add_argument("--force", action="store_true", help="go on even while something is processing (interrupts it)")
+    mode = _Parser(add_help=False)
+    group = mode.add_mutually_exclusive_group()
+    group.add_argument("--gpu", dest="mode", action="store_const", const="gpu", help="the GPU node, or fail")
+    group.add_argument("--cpu", dest="mode", action="store_const", const="cpu", help="the CPU node")
+    for name, handler, helptext, parents in (
+        (
+            "start",
+            cmd_start,
+            "start WebODM (GPU node if this host has one), then the splat node",
+            [common, mode, force],
+        ),
+        ("stop", cmd_stop, "stop WebODM and the splat node (refused while something is processing)", [common, force]),
+        ("restart", cmd_restart, "stop, then start (refused while something is processing)", [common, mode, force]),
+        ("down", cmd_down, "remove WebODM's containers, keeping its data (refused while processing)", [common, force]),
+    ):
+        p = sub.add_parser(name, parents=parents, help=helptext)
+        p.set_defaults(handler=handler)
+
     p = sub.add_parser("doctor", parents=[common], help="check an install's health and suggest fixes (read-only)")
     p.set_defaults(handler=cmd_doctor)
 
@@ -267,7 +333,7 @@ def main(
         parser.print_help(out or sys.stdout)
         return EXIT_USAGE
     path = Path(args.config) if getattr(args, "config", None) else config.default_path()
-    ctx = Context(args=args, config_path=path, runner=runner or Runner())
+    ctx = Context(args=args, config_path=path, runner=runner or Runner(), err=err or sys.stderr, as_json=as_json)
     command = _command_name(args)
     try:
         result = asyncio.run(handler(ctx))

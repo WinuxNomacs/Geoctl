@@ -36,6 +36,30 @@ class Finding:
         return asdict(self)
 
 
+# Action logs a stop is looked up in: Geoctl's, and wo.sh's (the script Geoctl grew from) when it shares the folder.
+ACTION_LOGS = ("geoctl.log", "wo.log")
+
+
+def _stopped_by(log_dir: str, when: datetime) -> str | None:
+    """The deliberate stop an action log records just after `when`, as "geoctl stop" or "wo.sh stop"; else None."""
+    for name in ACTION_LOGS:
+        try:
+            lines = (Path(log_dir) / name).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            parts = line.split()
+            if len(parts) < 3 or parts[1] != "stop" or "result=ok" not in parts[2:]:
+                continue
+            try:
+                t = datetime.fromisoformat(parts[0])
+            except ValueError:
+                continue
+            if t.tzinfo and 0 <= (t - when).total_seconds() <= TOGETHER_SECONDS:
+                return f"{'geoctl' if name == 'geoctl.log' else 'wo.sh'} stop"
+    return None
+
+
 def _when(stamp: str) -> datetime | None:
     """A Docker timestamp (nanoseconds, Z) as a datetime; None for Docker's zero time."""
     m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)?$", stamp or "")
@@ -221,16 +245,15 @@ class Doctor:
             together = bool(times) and (max(times) - min(times)).total_seconds() <= TOGETHER_SECONDS
             when = max(times).strftime("%Y-%m-%d %H:%M UTC") if times else "an unknown time"
             killed = [s for s, code in codes.items() if code in (137, 143)]
-            why = (
-                f"all stopped together at {when}: Docker or the machine was shut down"
-                + (
-                    f" ({', '.join(killed)} were killed after Docker's grace period, as on a normal stop)"
-                    if killed
-                    else ""
-                )
-                if together
-                else f"all stopped (last at {when})"
-            )
+            by = _stopped_by(self.i.log_dir, max(times)) if together and self.i.log_dir else None
+            if by:
+                why = f"all stopped together at {when}, by {by} (in the action log)"
+            elif together:
+                why = f"all stopped together at {when}: Docker or the machine was shut down"
+                if killed:
+                    why += f" ({', '.join(killed)} were killed after Docker's grace period, as on a normal stop)"
+            else:
+                why = f"all stopped (last at {when})"
             self.add("state", "info", why, "geoctl start, when WebODM is wanted")
             return
         crashed = [f"{s} (exit {codes[s]})" for s in stopped]

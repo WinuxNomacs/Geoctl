@@ -229,3 +229,37 @@ async def test_doctor_runs_nothing_that_changes_the_install(checkout: Path) -> N
 )
 def test_versions_compare_by_number(a: str, b: str, newer: bool) -> None:
     assert version_gt(a, b) is newer
+
+
+async def test_a_stop_in_the_action_log_is_named_instead_of_a_shutdown(checkout: Path) -> None:
+    logs = checkout / "logs"  # the log folder make() gives the install
+    logs.mkdir()
+    (logs / "wo.log").write_text(
+        "2026-12-17T12:30:00-0600 stop mode=gpu result=ok\n2026-12-17T12:59:00-0600 stop mode=gpu result=ok\n"
+    )
+    stack = samples.stock_stack(workdir=str(checkout))
+    stopped_at(stack, ["2026-12-17T18:58:55Z"] * 5, [137, 137, 0, 0, 0])
+    d, _ = doctor_for(checkout, stack)
+    assert "stopped together at 2026-12-17 18:58 UTC, by wo.sh stop" in finding(await d.run(), "state", "info").message
+
+
+async def test_a_stop_logged_long_after_the_containers_ended_is_still_a_shutdown(
+    checkout: Path, tmp_path: Path
+) -> None:
+    logs = checkout / "logs"  # the log folder make() gives the install
+    logs.mkdir()
+    (logs / "geoctl.log").write_text("2026-12-17T19:30:00+00:00 stop mode=gpu result=ok\n")
+    stack = samples.stock_stack(workdir=str(checkout))
+    stopped_at(stack, ["2026-12-17T18:58:55Z"] * 5)
+    d, _ = doctor_for(checkout, stack)
+    assert "Docker or the machine was shut down" in finding(await d.run(), "state", "info").message
+
+
+async def test_another_action_logged_as_the_containers_ended_is_not_taken_for_a_stop(checkout: Path) -> None:
+    logs = checkout / "logs"
+    logs.mkdir(exist_ok=True)
+    (logs / "geoctl.log").write_text("2026-12-17T18:59:10+00:00 backup result=ok file=x.dump\n")
+    stack = samples.stock_stack(workdir=str(checkout))
+    stopped_at(stack, ["2026-12-17T18:58:55Z"] * 5)
+    d, _ = doctor_for(checkout, stack)
+    assert "Docker or the machine was shut down" in finding(await d.run(), "state", "info").message

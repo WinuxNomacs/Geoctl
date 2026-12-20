@@ -54,3 +54,25 @@ def test_json_names_a_two_word_command(tmp_path: Path) -> None:
     code, out, _ = run("--json", "config", "path", "--config", str(tmp_path / "c.toml"))
     doc = json.loads(out)
     assert code == EXIT_OK and doc["command"] == "config path" and doc["data"]["exists"] is False
+
+
+def test_splatnode_keeps_geoctl_s_own_options_and_passes_the_rest_on() -> None:
+    from geoctl.cli import _own_options, build_parser
+
+    args = build_parser().parse_args(
+        [
+            "splatnode",
+            "install",
+            "--trainer",
+            "lichtfeld",
+            "--config",
+            "c.toml",
+            "--install=prod",
+            "--json",
+            "--name",
+            "second",
+        ]
+    )
+    _own_options(args)
+    assert (args.config, args.install, args.json) == ("c.toml", "prod", True)
+    assert args.splat_args == ["--trainer", "lichtfeld", "--name", "second"]

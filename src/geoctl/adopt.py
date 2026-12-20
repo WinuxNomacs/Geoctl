@@ -47,6 +47,7 @@ def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str
             name=name,
             kind="docker",
             webodm_dir=stack.location,
+            project=stack.id,
             media_dir=stack.details.get("media_dir", ""),
             db_dir=stack.details.get("db_dir", ""),
             port=stack.details.get("port") or 8000,

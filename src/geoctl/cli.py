@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover
+from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
 
@@ -23,6 +24,17 @@ class Context:
 
     def load_config(self) -> config.Config:
         return config.load(self.config_path)
+
+    def install(self) -> config.Install:
+        return self.load_config().get(getattr(self.args, "install", None))
+
+    def backend(self) -> DockerBackend:
+        install = self.install()
+        if install.kind != "docker":
+            raise GeoctlError(
+                "not_yet", f"{install.name} is a {install.kind} install: Geoctl does not manage those yet"
+            )
+        return DockerBackend(install, self.runner)
 
 
 Handler = Callable[[Context], Coroutine[Any, Any, Result]]
@@ -97,6 +109,56 @@ async def cmd_adopt(ctx: Context) -> Result:
     )
 
 
+def status_lines(s: dict[str, Any]) -> list[str]:
+    if not s["installed"]:
+        return [f"{s['install']}: WebODM is not installed at {s['webodm_dir']}"]
+    lines = [
+        f"{s['install']}: WebODM {s['version'] or 'unknown'} (commit {s['commit'] or 'unknown'}) at {s['webodm_dir']}"
+    ]
+    if not s["docker"]["ok"]:
+        return [*lines, f"Docker: {s['docker']['detail']}"]
+    code = s["http"]
+    if code is None:
+        lines.append(f"{s['url']} does not answer")
+    elif 200 <= code < 400:
+        lines.append(f"{s['url']} answers (HTTP {code})")
+    else:
+        lines.append(f"{s['url']} answers with HTTP {code} (not ready)")
+    node = s["node"]
+    if node["mode"] == "none":
+        lines.append("processing node: none")
+    elif node["mode"] == "gpu":
+        if not node["running"]:
+            lines.append("processing node: GPU (stopped)")
+        else:
+            lines.append(f"processing node: GPU ({node.get('gpu') or 'nvidia-smi does not work inside the node'})")
+    else:
+        why = node.get("fallback_reason")
+        lines.append("processing node: CPU" + (f", fallback because GPU mode failed: {why}" if why else ""))
+    if "splatnode" in s:
+        sn = s["splatnode"]
+        lines.append(f"splat node: {sn['state']}" if sn["installed"] else "splat node: not installed")
+    p = s["processing"]
+    lines.append("processing: " + (("; ".join(p["reasons"]) or "nothing") if p["known"] else "cannot tell"))
+    lines.append(f"containers (project {s['project']}):")
+    for c in s["containers"]:
+        state = c["state"] + (f" ({c['exit_code']})" if c["state"] == "exited" else "")
+        lines.append(f"  {c['name']:<12} {state:<14} {c['image']} {c['image_id']}")
+    if not s["containers"]:
+        lines.append("  none")
+    return lines
+
+
+async def cmd_status(ctx: Context) -> Result:
+    s = await ctx.backend().status()
+    return Result(data=s, lines=status_lines(s))
+
+
+async def cmd_logs(ctx: Context) -> Result:
+    text = await ctx.backend().logs(ctx.args.service, ctx.args.tail, ctx.args.since or "")
+    return Result(data={"service": ctx.args.service, "logs": text}, lines=[text.rstrip("\n")])
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -119,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="the settings file (default: the user's, or GEOCTL_CONFIG)",
     )
+    common.add_argument(
+        "--install",
+        metavar="NAME",
+        default=argparse.SUPPRESS,
+        help="which install (needed when Geoctl manages several)",
+    )
 
     parser = _Parser(
         prog="geoctl", parents=[common], description="Install, run, back up, upgrade and troubleshoot WebODM installs."
@@ -140,6 +208,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--backup-dir", help="where its database backups go (default: Geoctl's data folder)")
     p.add_argument("--log-dir", help="where Geoctl logs what it does to it (default: Geoctl's data folder)")
     p.set_defaults(handler=cmd_adopt)
+
+    p = sub.add_parser("status", parents=[common], help="what runs, what is processed, which versions (read-only)")
+    p.set_defaults(handler=cmd_status)
+
+    p = sub.add_parser("logs", parents=[common], help="a service's recent logs (read-only)")
+    p.add_argument("service", nargs="?", default="webapp", help="webapp (default), worker, db, broker or node-odx-1")
+    p.add_argument("--tail", type=int, default=200, help="how many lines (default 200)")
+    p.add_argument("--since", help="only since then (as docker logs takes it: 10m, 2026-12-20T10:00)")
+    p.set_defaults(handler=cmd_logs)
 
     p = sub.add_parser("config", parents=[common], help="Geoctl's settings file")
     config_sub = p.add_subparsers(dest="config_command", metavar="<what>", parser_class=_Parser, required=True)

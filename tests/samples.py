@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -24,6 +25,8 @@ def container(
     exit_code: int = 0,
 ) -> dict[str, Any]:
     return {
+        "Id": name + "-id",
+        "Image": "sha256:" + hashlib.sha256(image.encode()).hexdigest(),
         "Name": "/" + name,
         "Config": {
             "Image": image,
@@ -36,6 +39,7 @@ def container(
         },
         "State": {
             "Status": state,
+            "Running": state == "running",
             "ExitCode": exit_code,
             "StartedAt": "2026-01-01T00:00:00Z",
             "FinishedAt": "0001-01-01T00:00:00Z",

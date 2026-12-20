@@ -5,7 +5,8 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** Geoctl finds installs and records them; it does not start, stop or change them yet.
+**Status: early development.** Geoctl finds installs, records them and reports on Docker ones; it does not start, stop
+or change them yet. The native Windows install is found and recorded, not yet managed.
 
 ## Install
 
@@ -30,6 +31,8 @@ uv tool install geoctl-cli
 | `geoctl discover` | Finds the WebODM installs on this machine, whoever made them, and says which Geoctl manages (read-only) |
 | `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
 | `geoctl installs` | Lists the installs Geoctl manages |
+| `geoctl status [--install N]` | What runs, the WebODM version and commit, the processing node (GPU or CPU, and why), the splat node, what is being processed, the containers (read-only) |
+| `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
 | `geoctl config path` | Prints where the settings file is |
 
 Every command takes `--json`, to print one JSON object for a program to read:
@@ -60,7 +63,7 @@ One TOML file per user, with one table per install:
 | macOS | `~/Library/Application Support/geoctl/config.toml` |
 | Linux | `$XDG_CONFIG_HOME/geoctl/config.toml` (`~/.config/...` by default) |
 
-`GEOCTL_CONFIG` or `--config` names another file.
+`GEOCTL_CONFIG` or `--config` names another file. With several installs, `--install <name>` picks one.
 
 ## Development
 

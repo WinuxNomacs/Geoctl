@@ -32,6 +32,7 @@ uv tool install geoctl-cli
 | `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
 | `geoctl installs` | Lists the installs Geoctl manages |
 | `geoctl status [--install N]` | What runs, the WebODM version and commit, the processing node (GPU or CPU, and why), the splat node, what is being processed, the containers (read-only) |
+| `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing |
 | `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
 | `geoctl config path` | Prints where the settings file is |
 

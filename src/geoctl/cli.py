@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from geoctl import __version__, adopt, config, discover
+from geoctl import __version__, adopt, config, discover, doctor
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
@@ -159,6 +159,20 @@ async def cmd_logs(ctx: Context) -> Result:
     return Result(data={"service": ctx.args.service, "logs": text}, lines=[text.rstrip("\n")])
 
 
+async def cmd_doctor(ctx: Context) -> Result:
+    findings = await doctor.Doctor(ctx.backend()).run()
+    counts = doctor.summary(findings)
+    lines = []
+    for f in findings:
+        first, *rest = f.message.splitlines()
+        lines.append(f"{f.level:<8} {f.check}: {first}")
+        lines += [f"         {line}" for line in rest]
+        if f.fix:
+            lines.append(f"         fix: {f.fix}")
+    lines.append(", ".join(f"{n} {level}" for level, n in counts.items()))
+    return Result(data={"findings": [f.to_dict() for f in findings], "summary": counts}, lines=lines)
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -211,6 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", parents=[common], help="what runs, what is processed, which versions (read-only)")
     p.set_defaults(handler=cmd_status)
+
+    p = sub.add_parser("doctor", parents=[common], help="check an install's health and suggest fixes (read-only)")
+    p.set_defaults(handler=cmd_doctor)
 
     p = sub.add_parser("logs", parents=[common], help="a service's recent logs (read-only)")
     p.add_argument("service", nargs="?", default="webapp", help="webapp (default), worker, db, broker or node-odx-1")

@@ -1,0 +1,56 @@
+import io
+import json
+from pathlib import Path
+
+from geoctl import config
+from geoctl.cli import main
+from geoctl.output import EXIT_OK, EXIT_USAGE
+
+
+def run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main(list(argv), out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_installs_lists_each_install_as_text_and_as_json(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    config.save(config.Config(path=path, installs={"prod": config.Install(name="prod", webodm_dir="/w")}))
+    code, out, _ = run("--config", str(path), "installs")
+    assert code == EXIT_OK and "prod: docker, /w, port 8000" in out
+    code, out, _ = run("installs", "--json", "--config", str(path))
+    doc = json.loads(out)
+    assert code == EXIT_OK and doc["ok"] and doc["command"] == "installs"
+    assert doc["data"]["installs"]["prod"]["webodm_dir"] == "/w"
+
+
+def test_no_installs_says_how_to_add_one(tmp_path: Path) -> None:
+    code, out, _ = run("installs", "--config", str(tmp_path / "none.toml"))
+    assert code == EXIT_OK and "geoctl discover" in out
+
+
+def test_a_broken_settings_file_is_an_error_in_json_too(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[installs.a]\nport = 0\n", encoding="utf-8")
+    code, out, err = run("installs", "--json", "--config", str(path))
+    doc = json.loads(out)
+    assert code == 1 and not doc["ok"] and doc["error"]["code"] == "bad_config" and err == ""
+    code, out, err = run("installs", "--config", str(path))
+    assert code == 1 and out == "" and "port 0 is out of range" in err
+
+
+def test_a_usage_error_answers_json_when_asked() -> None:
+    code, out, _ = run("--json", "no-such-command")
+    doc = json.loads(out)
+    assert code == EXIT_USAGE and doc["error"]["code"] == "usage"
+
+
+def test_config_path_prints_the_file_in_use(tmp_path: Path) -> None:
+    code, out, _ = run("config", "path", "--config", str(tmp_path / "c.toml"))
+    assert code == EXIT_OK and out.strip() == str(tmp_path / "c.toml")
+
+
+def test_json_names_a_two_word_command(tmp_path: Path) -> None:
+    code, out, _ = run("--json", "config", "path", "--config", str(tmp_path / "c.toml"))
+    doc = json.loads(out)
+    assert code == EXIT_OK and doc["command"] == "config path" and doc["data"]["exists"] is False

@@ -224,7 +224,7 @@ class Doctor:
             why = (
                 f"all stopped together at {when}: Docker or the machine was shut down"
                 + (
-                    f" ({', '.join(killed)} were killed after Docker's stop grace period, as they also are on a normal stop)"
+                    f" ({', '.join(killed)} were killed after Docker's grace period, as on a normal stop)"
                     if killed
                     else ""
                 )

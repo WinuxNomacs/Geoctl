@@ -134,6 +134,21 @@ class DockerBackend:
         m = re.search(r"GPU 0: (.*?)(?: \(|$)", done.stdout, re.M) if done.ok else None
         return m.group(1).strip() if m else None
 
+    async def detect_gpu(self) -> tuple[bool, str]:
+        """Whether this host has an NVIDIA GPU that Docker can use, and why (or why not)."""
+        done = await self.runner.run(["nvidia-smi", "-L"], timeout=self.install.gpu_timeout)
+        if done.returncode == 127:
+            return False, "no nvidia-smi on this host"
+        if not done.ok:
+            return False, f"nvidia-smi failed or did not answer within {self.install.gpu_timeout}s"
+        m = re.search(r"GPU 0: (.*?)(?: \(|$)", done.stdout, re.M)
+        if not m:
+            return False, "nvidia-smi lists no GPU"
+        runtimes = await self.docker("info", "--format", "{{json .Runtimes}}")
+        if '"nvidia"' not in runtimes.stdout:
+            return False, "Docker has no nvidia runtime"
+        return True, f"found {m.group(1).strip()}"
+
     # --- the web server -----------------------------------------------------------------------------------------
 
     async def url_code(self, timeout: float = 5) -> int | None:

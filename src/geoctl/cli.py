@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover, doctor
+from geoctl.backends import docker_backup
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
@@ -219,6 +220,18 @@ async def cmd_down(ctx: Context) -> Result:
     return await _lifecycle(ctx, "down")
 
 
+async def cmd_backup(ctx: Context) -> Result:
+    b = ctx.backend()
+    data = await docker_backup.backup(b)
+    return Result(data=data, lines=[f"backup done: {data['file']}"], warnings=b.warnings if ctx.as_json else [])
+
+
+async def cmd_restore(ctx: Context) -> Result:
+    b = ctx.backend()
+    data = await docker_backup.restore(b, Path(ctx.args.dump), ctx.args.force)
+    return Result(data=data, lines=[f"restored from {data['restored_from']}"])
+
+
 class _Parser(argparse.ArgumentParser):
     """Raises instead of exiting, so a usage error is reported like any other (as JSON with --json)."""
 
@@ -291,6 +304,12 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         p = sub.add_parser(name, parents=parents, help=helptext)
         p.set_defaults(handler=handler)
+
+    p = sub.add_parser("backup", parents=[common], help="dump the database into the backup folder (WebODM must run)")
+    p.set_defaults(handler=cmd_backup)
+    p = sub.add_parser("restore", parents=[common, force], help="replace the database with a dump (refused while busy)")
+    p.add_argument("dump", help="the dump file, from geoctl backup")
+    p.set_defaults(handler=cmd_restore)
 
     p = sub.add_parser("doctor", parents=[common], help="check an install's health and suggest fixes (read-only)")
     p.set_defaults(handler=cmd_doctor)

@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from geoctl.runner import Completed, Runner
@@ -25,6 +26,8 @@ class FakeRunner(Runner):
     # The environment and folder each command was given, in the order of `calls`.
     envs: list[dict[str, str]] = field(default_factory=list)
     cwds: list[str | None] = field(default_factory=list)
+    # (stdin_file, stdout_file) of each command. An answer that writes `stdout_file` reads it from here.
+    files: list[tuple[Path | None, Path | None]] = field(default_factory=list)
 
     def on(
         self,
@@ -47,11 +50,14 @@ class FakeRunner(Runner):
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         stdin: bytes | None = None,
+        stdin_file: Path | None = None,
+        stdout_file: Path | None = None,
     ) -> Completed:
         cmd = tuple(args)
         self.calls.append(cmd)
         self.envs.append(dict(env or {}))
         self.cwds.append(cwd)
+        self.files.append((stdin_file, stdout_file))
         for prefix, answer in self.rules:
             if cmd[: len(prefix)] == prefix:
                 if callable(answer):

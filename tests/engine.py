@@ -55,6 +55,10 @@ class Engine:
     splat_health: str = "healthy"
     splat_start_fails: bool = False
     splat_stop_fails: bool = False
+    db_bytes: int = 5_000_000
+    pg_dump_fails: bool = False
+    pg_restore_fails: bool = False
+    restored: list[bytes] = field(default_factory=list)
     containers: list[dict[str, Any]] = field(default_factory=list)
     gpu_starts: int = 0
     runner: FakeRunner = field(default_factory=FakeRunner)
@@ -136,7 +140,27 @@ class Engine:
         return Completed(cmd, 0)
 
     def exec(self, cmd: tuple[str, ...]) -> Completed:
-        if cmd[3] == "nvidia-smi":
+        args = [a for a in cmd[2:] if a != "-i"]
+        program = args[1]
+        if program == "psql":
+            return Completed(cmd, 0, f"{self.db_bytes}\n" if "-tAc" in cmd else "")
+        if program == "pg_dump":
+            if self.pg_dump_fails:
+                return Completed(cmd, 1, "", "pg_dump: error: connection failed")
+            out = self.runner.files[-1][1]
+            assert out is not None
+            out.write_bytes(b"PGDMP fake dump")
+            return Completed(cmd, 0)
+        if program == "pg_restore":
+            data = (self.runner.files[-1][0] or Path("/nonexistent")).read_bytes()
+            if not data.startswith(b"PGDMP"):
+                return Completed(cmd, 1, "", "pg_restore: error: input file does not appear to be a valid archive")
+            if "--list" not in cmd:
+                if self.pg_restore_fails:
+                    return Completed(cmd, 1, "", "pg_restore: error: could not execute query")
+                self.restored.append(data)
+            return Completed(cmd, 0)
+        if program == "nvidia-smi":
             works = self.gpu_in_node[min(self.gpu_starts, len(self.gpu_in_node)) - 1] if self.gpu_starts else True
             if not works:
                 return Completed(cmd, 1, "", "Failed to initialize NVML")
@@ -147,6 +171,10 @@ class Engine:
         return next((c for c in self.containers if c["Id"] == "splatnode-id"), None)
 
     def start_splat(self, cmd: tuple[str, ...]) -> Completed:
+        target = next((c for c in self.containers if c["Id"] == cmd[2]), None)
+        if target is not None and target["Id"] != "splatnode-id":
+            self.set_state(target, True)
+            return Completed(cmd, 0)
         node = self.splat_node()
         if self.splat_start_fails or node is None:
             return Completed(cmd, 1, "", "failed")
@@ -155,6 +183,10 @@ class Engine:
         return Completed(cmd, 0)
 
     def stop_splat(self, cmd: tuple[str, ...]) -> Completed:
+        target = next((c for c in self.containers if c["Id"] == cmd[2]), None)
+        if target is not None and target["Id"] != "splatnode-id":
+            self.set_state(target, False)
+            return Completed(cmd, 0)
         node = self.splat_node()
         if self.splat_stop_fails or node is None:
             return Completed(cmd, 1, "", "timeout")
@@ -181,6 +213,7 @@ class Engine:
             media_dir=str(self.root / "media"),
             db_dir=str(self.root / "db"),
             log_dir=str(self.root / "logs"),
+            backup_dir=str(self.root / "backups"),
             splatnode_dir=str(self.splat_dir) if self.splat else "",
             **install,
         )

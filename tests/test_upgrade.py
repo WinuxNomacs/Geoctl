@@ -244,6 +244,7 @@ async def test_an_upgrade_backs_up_then_restarts_on_the_new_version_then_updates
     r = await w.upgrader(b).upgrade()
     assert (r["from"], r["to"], r["webodm_changed"]) == (OLD, NEW, True)
     assert Path(r["backup"]).exists() and r["plugins"] == ["splatme 0.6.0 -> 0.7.0"]
+    assert Path(r["backup"]).name.endswith(f"-{OLD[:8]}.dump")  # the schema the dump holds, not the new code's
     calls = w.e.runner.calls
     pull = calls.index(next(c for c in calls if c[3:4] == ("pull",)))
     dump = calls.index(next(c for c in calls if "pg_dump" in c))

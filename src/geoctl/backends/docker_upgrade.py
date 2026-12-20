@@ -364,7 +364,7 @@ class Upgrader:
                 "back; run geoctl upgrade again when it is done",
             ) from None
         try:
-            backup = await docker_backup.backup(b)
+            backup = await docker_backup.backup(b, commit=old)
         except GeoctlError as e:
             await self.restore_code_and_images(record)
             b.log_action("upgrade result=failed step=backup")

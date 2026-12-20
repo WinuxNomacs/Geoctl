@@ -41,7 +41,8 @@ def _backup_dir(b: DockerBackend) -> Path:
     return Path(b.install.backup_dir)
 
 
-async def backup(b: DockerBackend) -> dict[str, Any]:
+async def backup(b: DockerBackend, commit: str | None = None) -> dict[str, Any]:
+    """`commit` names the dump: the commit whose schema the database has (an upgrade dumps after pulling new code)."""
     folder = _backup_dir(b)
     await b.require_docker()
     db = await _db(b)
@@ -58,7 +59,7 @@ async def backup(b: DockerBackend) -> dict[str, Any]:
             "disk_full",
             f"not enough free space in {folder} for a dump: {free // 1024} KB free, {need // 1024} KB needed",
         )
-    commit = await b.commit() or "unknown"
+    commit = (commit or await b.commit() or "unknown")[:8]
     name = f"webodm-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{commit}.dump"
     final = folder / name
     part = folder / (name + ".partial")

@@ -34,5 +34,6 @@ uv run geoctl --help
   the same second reuses the broken bytecode.
 - **Name WebODM only as something Geoctl works with:** never in Geoctl's own name or branding (WebODM's
   `TRADEMARK.md`). The README says Geoctl is not officially associated with WebODM.
-- **A push publishes the source;** there are no workflows yet. A tag will publish to PyPI once the release workflow
-  exists. Pushes and tags are the maintainer's.
+- **A push publishes the source;** a pushed `v*` tag also runs the tests (`.github/workflows/tests.yml`, on Linux,
+  Windows and macOS), which otherwise run only by hand. Never add a push, pull-request or schedule trigger. A tag will
+  publish to PyPI once the release workflow exists. Pushes and tags are the maintainer's.

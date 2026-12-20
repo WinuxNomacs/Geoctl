@@ -106,6 +106,22 @@ def default_path(env: dict[str, str] | None = None, platform: str | None = None,
     return base / "geoctl" / "config.toml"
 
 
+def default_data_dir(
+    name: str, env: dict[str, str] | None = None, platform: str | None = None, home: Path | None = None
+) -> Path:
+    """Where an adopted install's action log and backups go unless its settings say otherwise."""
+    env = dict(os.environ) if env is None else env
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else home
+    if platform == "win32":
+        base = Path(env["LOCALAPPDATA"]) if env.get("LOCALAPPDATA") else home / "AppData" / "Local"
+    elif platform == "darwin":
+        base = home / "Library" / "Application Support"
+    else:
+        base = Path(env["XDG_STATE_HOME"]) if env.get("XDG_STATE_HOME") else home / ".local" / "state"
+    return base / "geoctl" / name
+
+
 def load(path: Path) -> Config:
     if not path.exists():
         return Config(path=path)
@@ -148,8 +164,11 @@ def dumps(config: Config) -> str:
     out = ["# Geoctl's settings: one [installs.<name>] table per WebODM install. Written by geoctl adopt.", ""]
     for name in sorted(config.installs):
         out.append(f"[installs.{name}]")
+        defaults = Install(name=name).to_table()
         for key, value in config.installs[name].to_table().items():
-            out.append(f"{key} = {_toml_value(value)}")
+            # Defaults are left out, so the file shows what is particular to the install.
+            if key in ("kind", "webodm_dir") or value != defaults[key]:
+                out.append(f"{key} = {_toml_value(value)}")
         out.append("")
     return "\n".join(out)
 

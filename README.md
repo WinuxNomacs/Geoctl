@@ -5,7 +5,7 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** Only the skeleton exists so far: the commands below. Nothing here manages an install yet.
+**Status: early development.** Geoctl finds installs and records them; it does not start, stop or change them yet.
 
 ## Install
 
@@ -27,6 +27,8 @@ uv tool install geoctl-cli
 
 | Command | What it does |
 |---|---|
+| `geoctl discover` | Finds the WebODM installs on this machine, whoever made them, and says which Geoctl manages (read-only) |
+| `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
 | `geoctl installs` | Lists the installs Geoctl manages |
 | `geoctl config path` | Prints where the settings file is |
 
@@ -38,6 +40,15 @@ Every command takes `--json`, to print one JSON object for a program to read:
 ```
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused (such as a stop while a task is processing).
+
+## What `discover` finds
+
+- **Docker installs**, from the labels Docker Compose puts on each container. It finds them however they were started
+  (upstream's `webodm.sh`, by hand, another tool), along with their folder, port, data folders and GPU node. A stack
+  whose container names differ from upstream's is reported as changed, such as a development stack.
+- **SplatMe's splat node**, and which WebODM stack it serves (the Docker network it joined).
+- **WebODM's native Windows install**, from its entry in the Windows registry. This works on Windows, and from WSL
+  through its Windows interop.
 
 ## Settings
 

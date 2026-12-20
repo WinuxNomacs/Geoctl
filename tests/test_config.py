@@ -73,3 +73,10 @@ def test_one_install_is_chosen_without_a_name_and_several_need_one(tmp_path: Pat
     with pytest.raises(GeoctlError) as info:
         config.Config(path=tmp_path).get(None)
     assert info.value.code == "no_install"
+
+
+def test_the_file_shows_only_what_differs_from_the_defaults(tmp_path: Path) -> None:
+    cfg = config.Config(path=tmp_path / "c.toml", installs={"a": config.Install(name="a", webodm_dir="/w", port=8001)})
+    text = config.dumps(cfg)
+    assert 'webodm_dir = "/w"' in text and "port = 8001" in text and 'kind = "docker"' in text
+    assert "backup_keep" not in text and "gpu" not in text

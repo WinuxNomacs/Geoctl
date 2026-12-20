@@ -1,5 +1,6 @@
 import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ def run(runner: object, *argv: str) -> tuple[int, dict[str, object]]:
 def cfg_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # macOS has no variable for it: its folder is under the home
     return tmp_path / "config.toml"
 
 
@@ -35,7 +37,8 @@ def test_adopting_a_stack_writes_its_settings_from_what_was_found(cfg_path: Path
         "/srv/splatnode",
         "/b",
     )
-    assert Path(install.log_dir) == cfg_path.parent / "state" / "geoctl" / "prod" / "logs"
+    state = cfg_path.parent / ("home/Library/Application Support" if sys.platform == "darwin" else "state")
+    assert Path(install.log_dir) == state / "geoctl" / "prod" / "logs"
 
 
 def test_adopting_changes_nothing_but_the_settings(cfg_path: Path) -> None:

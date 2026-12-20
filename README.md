@@ -30,6 +30,7 @@ uv tool install geoctl-cli
 |---|---|
 | `geoctl discover` | Finds the WebODM installs on this machine, whoever made them, and says which Geoctl manages (read-only) |
 | `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
+| `geoctl install <folder> [--name N] [--data-dir D] [--port P]` | Installs a new Docker WebODM: clones WebODM into the folder (or reuses a checkout already there), makes its data folders (by default `<folder>-data/`: `media`, `db`, `backups`, `logs`) and writes Geoctl's settings; `geoctl start` then runs it. Needs git and a running Docker |
 | `geoctl installs` | Lists the installs Geoctl manages |
 | `geoctl status [--install N]` | What runs, the WebODM version and commit, the processing node (GPU or CPU, and why), the splat node, what is being processed, the containers (read-only) |
 | `geoctl start [--gpu\|--cpu] [--force]` | Starts WebODM: the GPU node when this host has an NVIDIA GPU that Docker can use (one retry, then the CPU node, with the reason recorded), then the splat node |

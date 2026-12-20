@@ -33,6 +33,8 @@ class Install:
     name: str
     kind: str = "docker"
     webodm_dir: str = ""
+    # Docker: the Compose project (by default Compose's own: the checkout folder's name, lowercased).
+    project: str = ""
     media_dir: str = ""
     db_dir: str = ""
     log_dir: str = ""
@@ -63,6 +65,13 @@ class Install:
             raise GeoctlError("bad_config", f"install {self.name}: port {self.port} is out of range")
         if self.backup_keep < 1:
             raise GeoctlError("bad_config", f"install {self.name}: backup_keep must be at least 1")
+
+    @property
+    def compose_project(self) -> str:
+        if self.project:
+            return self.project
+        base = re.split(r"[\\/]", self.webodm_dir.rstrip("\\/"))[-1].lower()
+        return re.sub(r"[^a-z0-9_-]", "", base)
 
     def to_table(self) -> dict[str, Any]:
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "name"}

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from geoctl.runner import Completed, Runner
 
@@ -53,3 +55,33 @@ class FakeRunner(Runner):
 
     def ran(self, *prefix: str) -> bool:
         return any(c[: len(prefix)] == prefix for c in self.calls)
+
+
+def docker_engine(runner: FakeRunner, containers: list[dict[str, Any]]) -> FakeRunner:
+    """Answers `docker ps -aq --filter label=K=V ...` and `docker inspect <ids>` from these containers, as Docker would.
+
+    The list is read at each call, so a test can change a container's state between commands.
+    """
+
+    def labels_match(c: dict[str, Any], filters: list[str]) -> bool:
+        labels = c["Config"]["Labels"]
+        for f in filters:
+            key, _, value = f.removeprefix("label=").partition("=")
+            if key not in labels or (value and labels[key] != value):
+                return False
+        return True
+
+    def ps(cmd: tuple[str, ...]) -> Completed:
+        filters = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--filter"]
+        return Completed(cmd, 0, "\n".join(c["Id"] for c in containers if labels_match(c, filters)) + "\n")
+
+    def inspect(cmd: tuple[str, ...]) -> Completed:
+        ids = set(cmd[2:])
+        found = [c for c in containers if c["Id"] in ids]
+        if not found:
+            return Completed(cmd, 1, "[]", "Error: No such object")
+        return Completed(cmd, 0, json.dumps(found))
+
+    runner.on("docker", "ps", answer=ps)
+    runner.on("docker", "inspect", answer=inspect)
+    return runner

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,6 +22,9 @@ class FakeRunner(Runner):
 
     rules: list[tuple[tuple[str, ...], Answer]] = field(default_factory=list)
     calls: list[tuple[str, ...]] = field(default_factory=list)
+    # The environment and folder each command was given, in the order of `calls`.
+    envs: list[dict[str, str]] = field(default_factory=list)
+    cwds: list[str | None] = field(default_factory=list)
 
     def on(
         self,
@@ -46,6 +50,8 @@ class FakeRunner(Runner):
     ) -> Completed:
         cmd = tuple(args)
         self.calls.append(cmd)
+        self.envs.append(dict(env or {}))
+        self.cwds.append(cwd)
         for prefix, answer in self.rules:
             if cmd[: len(prefix)] == prefix:
                 if callable(answer):
@@ -66,9 +72,18 @@ def docker_engine(runner: FakeRunner, containers: list[dict[str, Any]]) -> FakeR
     def labels_match(c: dict[str, Any], filters: list[str]) -> bool:
         labels = c["Config"]["Labels"]
         for f in filters:
-            key, _, value = f.removeprefix("label=").partition("=")
-            if key not in labels or (value and labels[key] != value):
-                return False
+            kind, _, rest = f.partition("=")
+            if kind == "name":
+                if not re.search(rest, c["Name"].lstrip("/")):
+                    return False
+            elif kind == "publish":
+                ports = (c.get("HostConfig") or {}).get("PortBindings") or {}
+                if not any(b.get("HostPort") == rest for binds in ports.values() for b in binds or []):
+                    return False
+            else:
+                key, _, value = rest.partition("=")
+                if key not in labels or (value and labels[key] != value):
+                    return False
         return True
 
     def ps(cmd: tuple[str, ...]) -> Completed:

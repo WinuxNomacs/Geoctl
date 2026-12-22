@@ -522,6 +522,22 @@ class DockerBackend:
             return True, "", name
         return True, "", ""
 
+    async def start_db(self, mode: str) -> dict[str, Any]:
+        """Only the database, for work on it before the server and workers run (a rollback's restore)."""
+        if not (await self.compose(mode, "up", "-d", "db", timeout=COMPOSE_UP_TIMEOUT)).ok:
+            raise GeoctlError("compose", "docker compose up db failed")
+
+        async def accepts() -> bool:
+            db = (await self.containers()).get("db")
+            return db is not None and (await self.docker("exec", db["Id"], "pg_isready", "-U", "postgres")).ok
+
+        if not await self.wait_for(self.install.node_timeout, accepts):
+            raise GeoctlError(
+                "db_not_ready", f"the database did not accept connections within {self.install.node_timeout}s"
+            )
+        db: dict[str, Any] = (await self.containers())["db"]
+        return db
+
     async def start(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
         self.require_checkout()
         await self.require_docker()

@@ -29,6 +29,30 @@ GIT_TIMEOUT = 300
 REGISTRY_TIMEOUT = 60
 DOWNLOAD_TIMEOUT = 600
 RECORD = "last-upgrade.json"
+# Upstream's Compose file mounts the media folder here in webapp; its plugins folder belongs to root on the host.
+PLUGINS_IN_WEBAPP = "/webodm/app/media/plugins"
+SNAPSHOTS_IN_RUN = "/geoctl-plugins"
+PLUGIN_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+
+# Puts back the plugin folders of a snapshot (one <id>.tar each, made by tar -C plugins -cf - <id>), each extracted
+# beside the plugins folder first and moved in once whole. Run in a one-off webapp container, before WebODM starts.
+RESTORE_PLUGINS_PY = """import os, shutil, sys, tarfile, tempfile
+src, dest = sys.argv[1], sys.argv[2]
+for tar in sorted(n for n in os.listdir(src) if n.endswith(".tar")):
+    pid = tar[:-4]
+    with tarfile.open(os.path.join(src, tar)) as t:
+        names = t.getnames()
+        assert names and all(n == pid or n.startswith(pid + "/") for n in names), "unexpected paths in " + tar
+        tmp = tempfile.mkdtemp(".geoctl", dir=dest)
+        try:
+            t.extractall(tmp, filter="data")
+            target = os.path.join(dest, pid)
+            if os.path.exists(target):
+                shutil.rmtree(target)
+            shutil.move(os.path.join(tmp, pid), target)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("GEOCTL-PLUGIN-RESTORED " + pid)"""
 
 # WebODM's own steps for a plugin upload with upgrade=1 (app/admin.py plugin_upload): the zip's one folder is the
 # plugin; an installed one is moved aside and put back if the move fails. Prints the plugin's name when done.
@@ -277,33 +301,95 @@ class Upgrader:
             return False
         return (await self.b.compose(mode, "pull", timeout=3600)).ok
 
+    async def snapshot_plugin(self, webapp: dict[str, Any], folder: Path, plugin_id: str) -> bool:
+        """A copy of a plugin's folder, made in webapp (the folder belongs to root), before an upgrade changes it."""
+        if not PLUGIN_ID.match(plugin_id):
+            return False
+        folder.mkdir(mode=0o700, exist_ok=True)
+        part = folder / f"{plugin_id}.tar.partial"
+        part.unlink(missing_ok=True)
+        done = await self.b.runner.run(
+            ["docker", "exec", webapp["Id"], "tar", "-C", PLUGINS_IN_WEBAPP, "-cf", "-", plugin_id],
+            timeout=600,
+            stdout_file=part,
+        )
+        if not done.ok or not part.exists() or part.stat().st_size == 0:
+            part.unlink(missing_ok=True)
+            return False
+        part.replace(folder / f"{plugin_id}.tar")
+        return True
+
+    async def restore_plugins(self, mode: str, folder: Path) -> list[str]:
+        """Puts back the snapshot's plugins in a one-off webapp container, while the server and workers are stopped."""
+        done = await self.b.compose(
+            mode,
+            "run",
+            "--rm",
+            "--no-deps",
+            "-v",
+            f"{folder}:{SNAPSHOTS_IN_RUN}:ro",
+            "--entrypoint",
+            "python",
+            "webapp",
+            "-c",
+            RESTORE_PLUGINS_PY,
+            SNAPSHOTS_IN_RUN,
+            PLUGINS_IN_WEBAPP,
+            timeout=600,
+        )
+        restored = re.findall(r"^GEOCTL-PLUGIN-RESTORED (\S+)$", done.stdout, re.M)
+        if not done.ok:
+            why = (done.stderr.strip().splitlines() or ["failed"])[-1]
+            raise GeoctlError("plugins", f"putting back the plugins failed ({why}); restored: {restored or 'none'}")
+        return restored
+
     async def do_rollback(self, record: dict[str, Any]) -> dict[str, Any]:
-        self.b.note(f"rolling back to commit {record['commit']} and the images before the upgrade")
-        now = self.b.node_mode(await self.b.containers())
-        if now != "none" and not (await self.b.compose(now, "down", "--remove-orphans")).ok:
-            self.b.note("docker compose down failed")
+        """The old code, images, database and plugins, restored with only the database running, then a start: the
+        old code never meets the upgraded schema."""
+        b = self.b
+        b.note(f"rolling back to commit {record['commit']} and the images before the upgrade")
+        now = b.node_mode(await b.containers())
+        if now != "none" and not (await b.compose(now, "down", "--remove-orphans")).ok:
+            b.note("docker compose down failed")
         dump = record.get("backup", "")
         if not await self.restore_code_and_images(record):
             raise GeoctlError(
                 "rollback_failed",
                 f"could not put back the commit or the image tags: see {self.record_path}; dump: {dump or 'none'}",
             )
-        try:
-            await self.b.start(force=True)
-        except GeoctlError as e:
-            raise GeoctlError(
-                "rollback_failed", f"the old version did not start either ({e.message}); dump: {dump or 'none'}"
-            ) from None
+        mode = str(record.get("mode")) if record.get("mode") in ("gpu", "cpu") else "cpu"
+        result: dict[str, Any] = {"rolled_back_to": record["commit"], "dump": dump, "plugins": []}
         if dump:
             try:
-                await docker_backup.restore(self.b, Path(dump), force=True)
+                db = await b.start_db(mode)
+                if not await docker_backup.readable(b, db, Path(dump)):
+                    raise GeoctlError("unreadable", f"{dump} is not a readable dump")
+                b.say(f"restoring the database from {dump}, before the server and workers start")
+                if not await docker_backup.load_dump(b, db, Path(dump)):
+                    raise GeoctlError("restore_failed", "pg_restore failed")
             except GeoctlError as e:
+                b.log_action(f"rollback result=failed step=restore commit={record['commit']}")
                 raise GeoctlError(
                     "rollback_failed",
-                    f"the old version runs, but the dump could not be restored ({e.message}): geoctl restore {dump}",
+                    f"the old code and images are back, but the dump could not be restored ({e.message}); only the "
+                    f"database runs: geoctl restore {dump}, then geoctl start",
                 ) from None
-        self.b.log_action(f"rollback result=ok commit={record['commit']}")
-        return {"rolled_back_to": record["commit"], "dump": dump}
+            snapshot = docker_backup.plugins_folder(Path(dump))
+            if record.get("plugins_changed") and snapshot.is_dir():
+                b.say(f"putting back the plugins the upgrade changed, from {snapshot}")
+                try:
+                    result["plugins"] = await self.restore_plugins(mode, snapshot)
+                except GeoctlError as e:
+                    b.note(f"{e.message}: they stay at their upgraded versions")
+        try:
+            await b.start(force=True)
+        except GeoctlError as e:
+            b.log_action(f"rollback result=failed step=start commit={record['commit']}")
+            raise GeoctlError(
+                "rollback_failed", f"the old version did not start ({e.message}); dump: {dump or 'none'}"
+            ) from None
+        b.log_action(f"rollback result=ok commit={record['commit']} plugins={len(result['plugins'])}")
+        return result
 
     async def rollback(self, force: bool = False) -> dict[str, Any]:
         self.b.require_checkout()
@@ -391,9 +477,18 @@ class Upgrader:
             b.say("WebODM and its images were already up to date")
         updated = []
         containers = await b.containers()
+        snapshot = docker_backup.plugins_folder(Path(backup["file"]))
         for item in await self.check_plugins(containers) or []:
             if item["status"] != "update":
                 continue
+            webapp = containers.get("webapp")
+            if not webapp or not await self.snapshot_plugin(webapp, snapshot, item["id"]):
+                b.note(
+                    f"plugin {item['id']}: could not copy it first (for a rollback); it stays at {item['installed']}"
+                )
+                continue
+            record.setdefault("plugins_changed", []).append(item["id"])
+            self.write_record(record)
             try:
                 await self.install_plugin_from(item["url"], item["sha256"], item["id"])
                 updated.append(f"{item['id']} {item['installed']} -> {item['available']}")

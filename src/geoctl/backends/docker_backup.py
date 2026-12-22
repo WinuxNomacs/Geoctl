@@ -28,6 +28,11 @@ def dumps(folder: Path) -> list[Path]:
     return sorted(folder.glob(DUMP_GLOB)) if folder.is_dir() else []
 
 
+def plugins_folder(dump: Path) -> Path:
+    """Where an upgrade keeps the plugins it changed, next to its dump and pruned with it."""
+    return dump.with_suffix(".plugins")
+
+
 async def _db(b: DockerBackend) -> dict[str, Any]:
     db = (await b.containers()).get("db")
     if db is None or not b.running(db):
@@ -99,6 +104,7 @@ async def backup(b: DockerBackend, commit: str | None = None) -> dict[str, Any]:
     existing = dumps(folder)
     for old in existing[: max(0, len(existing) - b.install.backup_keep)]:
         old.unlink()
+        shutil.rmtree(plugins_folder(old), ignore_errors=True)
         deleted.append(old.name)
         b.say(f"deleted the old dump {old.name}")
     b.log_action(f"backup result=ok file={final}")
@@ -111,16 +117,42 @@ async def restore(b: DockerBackend, dump: Path, force: bool = False) -> dict[str
     await b.require_docker()
     db = await _db(b)
     await b.require_idle("restoring the database", force)
-    listed = await b.runner.run(
-        ["docker", "exec", "-i", db["Id"], "pg_restore", "--list"], timeout=DUMP_TIMEOUT, stdin_file=dump
-    )
-    if not listed.ok:
+    if not await readable(b, db, dump):
         raise GeoctlError("unreadable", f"{dump} is not a readable dump")
     containers = await b.containers()
     for service in ("webapp", "worker"):
         if service in containers:
             await b.docker("stop", containers[service]["Id"], timeout=120)
     b.say(f"restoring the database from {dump}")
+    if not await load_dump(b, db, dump):
+        b.log_action(f"restore result=failed file={dump}")
+        raise GeoctlError(
+            "restore_failed",
+            f"the restore failed: the server and workers are left stopped; run geoctl restore {dump} again",
+        )
+    for service in ("webapp", "worker"):
+        if service in containers:
+            await b.docker("start", containers[service]["Id"], timeout=120)
+
+    async def ready() -> bool:
+        code = await b.url_code()
+        return code is not None and 200 <= code < 400
+
+    if not await b.wait_for(b.install.ready_timeout, ready):
+        raise GeoctlError("not_ready", "WebODM did not answer after the restore: see geoctl logs")
+    b.log_action(f"restore result=ok file={dump}")
+    return {"restored_from": str(dump)}
+
+
+async def readable(b: DockerBackend, db: dict[str, Any], dump: Path) -> bool:
+    listed = await b.runner.run(
+        ["docker", "exec", "-i", db["Id"], "pg_restore", "--list"], timeout=DUMP_TIMEOUT, stdin_file=dump
+    )
+    return listed.ok
+
+
+async def load_dump(b: DockerBackend, db: dict[str, Any], dump: Path) -> bool:
+    """Replaces the database with the dump's. Nothing else may use the database meanwhile."""
     drop = await b.docker(
         "exec",
         db["Id"],
@@ -147,21 +179,4 @@ async def restore(b: DockerBackend, dump: Path, force: bool = False) -> dict[str
             )
         ).ok
     )
-    if not done:
-        b.log_action(f"restore result=failed file={dump}")
-        raise GeoctlError(
-            "restore_failed",
-            f"the restore failed: the server and workers are left stopped; run geoctl restore {dump} again",
-        )
-    for service in ("webapp", "worker"):
-        if service in containers:
-            await b.docker("start", containers[service]["Id"], timeout=120)
-
-    async def ready() -> bool:
-        code = await b.url_code()
-        return code is not None and 200 <= code < 400
-
-    if not await b.wait_for(b.install.ready_timeout, ready):
-        raise GeoctlError("not_ready", "WebODM did not answer after the restore: see geoctl logs")
-    b.log_action(f"restore result=ok file={dump}")
-    return {"restored_from": str(dump)}
+    return done

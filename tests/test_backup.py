@@ -61,6 +61,17 @@ async def test_only_the_newest_dumps_are_kept(running: tuple[Engine, docker.Dock
     assert len(result["deleted"]) == 2 and Path(result["file"]).name in names
 
 
+async def test_the_plugins_copied_with_a_dump_are_pruned_with_it(running: tuple[Engine, docker.DockerBackend]) -> None:
+    e, b = running
+    folder = e.root / "backups"
+    for day in range(1, 7):
+        (folder / f"webodm-202601{day:02d}-000000-abc.plugins").mkdir(parents=True)
+        (folder / f"webodm-202601{day:02d}-000000-abc.dump").write_text("old")
+    await docker_backup.backup(b)
+    kept = sorted(p.name for p in folder.glob("*.plugins"))
+    assert kept == [f"webodm-202601{day:02d}-000000-abc.plugins" for day in range(3, 7)]
+
+
 async def test_a_backup_refuses_before_writing_when_the_disk_is_too_full(
     running: tuple[Engine, docker.DockerBackend], monkeypatch: pytest.MonkeyPatch
 ) -> None:

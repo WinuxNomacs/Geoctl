@@ -1,7 +1,8 @@
 """`geoctl doctor`: a read-only health report of an install. Each check answers a Finding; none changes anything.
 
-A finding may carry a suggested fix (a command or a step for a person); applying fixes is a later step, and always
-asks first. What needs the network (newer WebODM, images, plugins) is `geoctl check`'s.
+A finding may carry a suggested fix (a command or a step for a person). One with a safe remedy also carries a fix id:
+`geoctl fix <id>` shows what that remedy would change, and applies it only with --yes (geoctl/fix.py). What needs the
+network (newer WebODM, images, plugins) is `geoctl check`'s.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ class Finding:
     level: str
     message: str
     fix: str = ""
+    fix_id: str = ""
 
     def to_dict(self) -> dict[str, str]:
         return asdict(self)
@@ -99,8 +101,8 @@ class Doctor:
         self.i = backend.install
         self.findings: list[Finding] = []
 
-    def add(self, check: str, level: str, message: str, fix: str = "") -> None:
-        self.findings.append(Finding(check, level, message, fix))
+    def add(self, check: str, level: str, message: str, fix: str = "", fix_id: str = "") -> None:
+        self.findings.append(Finding(check, level, message, fix, fix_id))
 
     async def run(self) -> list[Finding]:
         ok, why = await self.b.docker_ok()
@@ -179,7 +181,8 @@ class Doctor:
                 "settings",
                 "warning",
                 "; ".join(drift),
-                "correct the settings, or recreate the containers with geoctl start",
+                "take the containers' values into the settings, or recreate the containers with geoctl start",
+                "readopt",
             )
         else:
             self.add("settings", "ok", "the settings match the containers")
@@ -218,13 +221,15 @@ class Doctor:
 
     async def check_state(self, containers: dict[str, dict[str, Any]]) -> None:
         if not containers:
-            self.add("state", "info", "no containers yet", "geoctl start")
+            self.add("state", "info", "no containers yet", "geoctl start", "start")
             return
         running = [s for s, c in containers.items() if self.b.running(c)]
         stopped = sorted(set(containers) - set(running))
         missing = sorted(set(SERVICES) - set(containers))
         if missing:
-            self.add("state", "problem", f"services missing: {', '.join(missing)}", "geoctl start recreates them")
+            self.add(
+                "state", "problem", f"services missing: {', '.join(missing)}", "geoctl start recreates them", "start"
+            )
         if not stopped:
             code = await self.b.url_code()
             if code is not None and 200 <= code < 400:
@@ -254,7 +259,7 @@ class Doctor:
                     why += f" ({', '.join(killed)} were killed after Docker's grace period, as on a normal stop)"
             else:
                 why = f"all stopped (last at {when})"
-            self.add("state", "info", why, "geoctl start, when WebODM is wanted")
+            self.add("state", "info", why, "geoctl start, when WebODM is wanted", "start")
             return
         crashed = [f"{s} (exit {codes[s]})" for s in stopped]
         tail = ""
@@ -303,6 +308,7 @@ class Doctor:
                 f"processing on the CPU although this host has a GPU ({reason})"
                 + (f"; GPU mode failed at the last start: {why}" if why else ""),
                 "geoctl restart (it tries the GPU again)",
+                "gpu-restart",
             )
         else:
             self.add("gpu", "ok", f"CPU node ({reason})" if self.i.gpu == "auto" else "CPU node, as set")
@@ -332,7 +338,9 @@ class Doctor:
         folder = Path(self.i.backup_dir)
         dumps = sorted(folder.glob("webodm-*.dump")) if folder.is_dir() else []
         if not dumps:
-            self.add("backups", "warning", f"no database backup in {folder}", "geoctl backup (WebODM must run)")
+            self.add(
+                "backups", "warning", f"no database backup in {folder}", "geoctl backup (WebODM must run)", "backup"
+            )
             return
         newest = dumps[-1]
         age = (datetime.now(UTC) - datetime.fromtimestamp(newest.stat().st_mtime, UTC)).days
@@ -342,10 +350,15 @@ class Doctor:
             level,
             f"{len(dumps)} backup(s); the newest, {newest.name}, is {age} day(s) old",
             "geoctl backup" if level == "info" else "",
+            "backup" if level == "info" else "",
         )
         if not (folder / "secret_key").exists() and (Path(self.i.webodm_dir) / ".secret_key").exists():
             self.add(
-                "backups", "warning", "WebODM's .secret_key is not kept with the backups", "geoctl backup copies it"
+                "backups",
+                "warning",
+                "WebODM's .secret_key is not kept with the backups",
+                "geoctl backup copies it",
+                "backup",
             )
 
     def check_plugins(self) -> None:
@@ -391,14 +404,20 @@ class Doctor:
         net = f"{self.b.project}_default"
         if net not in networks:
             self.add(
-                "splatnode", "problem", f"the splat node is not on WebODM's network {net}", "geoctl splatnode connect"
+                "splatnode",
+                "problem",
+                f"the splat node is not on WebODM's network {net}",
+                "geoctl splatnode connect",
+                "splatnode-connect",
             )
         if not self.b.running(node):
+            webodm_runs = self.b.running((await self.b.containers()).get("webapp"))
             self.add(
                 "splatnode",
                 "info",
                 f"the splat node is stopped ({self.b.describe(node)})",
-                "it starts with geoctl start",
+                "start it" if webodm_runs else "it starts with geoctl start",
+                "splatnode-start" if webodm_runs else "",
             )
         elif health == "unhealthy":
             self.add("splatnode", "problem", "the splat node runs but is unhealthy", "geoctl splatnode status")

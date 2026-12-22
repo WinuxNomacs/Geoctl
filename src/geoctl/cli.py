@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from geoctl import __version__, adopt, config, discover, doctor
+from geoctl import __version__, adopt, config, discover, doctor, fix
 from geoctl.backends import docker_backup, docker_install, docker_upgrade
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
@@ -31,8 +31,8 @@ class Context:
     def install(self) -> config.Install:
         return self.load_config().get(getattr(self.args, "install", None))
 
-    def backend(self) -> DockerBackend:
-        install = self.install()
+    def backend(self, install: config.Install | None = None) -> DockerBackend:
+        install = install or self.install()
         if install.kind != "docker":
             raise GeoctlError(
                 "not_yet", f"{install.name} is a {install.kind} install: Geoctl does not manage those yet"
@@ -178,9 +178,27 @@ async def cmd_doctor(ctx: Context) -> Result:
         lines.append(f"{f.level:<8} {f.check}: {first}")
         lines += [f"         {line}" for line in rest]
         if f.fix:
-            lines.append(f"         fix: {f.fix}")
+            lines.append(f"         fix: {f.fix}" + (f" (geoctl fix {f.fix_id})" if f.fix_id else ""))
     lines.append(", ".join(f"{n} {level}" for level, n in counts.items()))
     return Result(data={"findings": [f.to_dict() for f in findings], "summary": counts}, lines=lines)
+
+
+async def cmd_fix(ctx: Context) -> Result:
+    cfg = ctx.load_config()
+    b = ctx.backend(cfg.get(getattr(ctx.args, "install", None)))
+    r = await fix.Fixer(b, cfg).run(ctx.args.fix_id, ctx.args.yes, ctx.args.force)
+    if not r["needed"]:
+        return Result(data=r, lines=[f"doctor finds nothing that fix {r['fix']} is for: nothing to do"])
+    lines = [f"{f['level']} {f['check']}: {f['message'].splitlines()[0]}" for f in r["findings"]]
+    if not r["applied"]:
+        lines.append(f"geoctl fix {r['fix']} --yes would:")
+        lines += [f"  - {step}" for step in r["plan"]]
+        return Result(data=r, lines=lines)
+    lines.append(f"fix {r['fix']} applied")
+    lines += [f"still found: {f['message'].splitlines()[0]}" for f in r["still_found"]]
+    if not r["still_found"]:
+        lines.append("doctor no longer reports it")
+    return Result(data=r, lines=lines, warnings=b.warnings if ctx.as_json else [])
 
 
 async def _lifecycle(ctx: Context, action: str) -> Result:
@@ -445,6 +463,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", parents=[common], help="check an install's health and suggest fixes (read-only)")
     p.set_defaults(handler=cmd_doctor)
+
+    p = sub.add_parser(
+        "fix", parents=[common, force], help="show what the fix for a doctor finding would change; --yes applies it"
+    )
+    p.add_argument(
+        "fix_id", choices=fix.FIX_IDS, metavar="<id>", help="the fix id doctor gives: " + ", ".join(fix.FIX_IDS)
+    )
+    p.add_argument("--yes", action="store_true", help="apply it (without --yes nothing is changed)")
+    p.set_defaults(handler=cmd_fix)
 
     p = sub.add_parser("logs", parents=[common], help="a service's recent logs (read-only)")
     p.add_argument("service", nargs="?", default="webapp", help="webapp (default), worker, db, broker or node-odx-1")

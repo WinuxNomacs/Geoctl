@@ -65,6 +65,10 @@ class FakeRunner(Runner):
                 return Completed(cmd, answer.returncode, answer.stdout, answer.stderr, answer.timed_out)
         raise AssertionError(f"FakeRunner: no rule for {' '.join(cmd)}")
 
+    async def run_as_admin(self, program: str, parameters: str, *, timeout: float | None = None) -> Completed:
+        """Recorded and answered like any command, as ("(admin)", program, parameters)."""
+        return await self.run(["(admin)", program, parameters], timeout=timeout)
+
     def ran(self, *prefix: str) -> bool:
         return any(c[: len(prefix)] == prefix for c in self.calls)
 

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl.config import Install
+from geoctl.discover import WSL_NOTE, wsl_hosted
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
 
@@ -440,6 +441,12 @@ class DockerBackend:
             )
 
     def require_checkout(self) -> None:
+        if wsl_hosted(self.install.webodm_dir, self.platform):
+            raise Refused(
+                "wsl_install",
+                f"install {self.install.name} is not managed from Windows: "
+                + WSL_NOTE.format(location=self.install.webodm_dir),
+            )
         if not (Path(self.install.webodm_dir) / "webodm.sh").exists():
             raise GeoctlError("not_installed", f"no WebODM checkout at {self.install.webodm_dir}: run geoctl install")
 

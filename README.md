@@ -5,8 +5,9 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** For Docker installs Geoctl finds, records, reports on, starts, stops, backs up, restores
-and upgrades them; installing a new one comes next. The native Windows install is found and recorded, not yet managed.
+**Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
+starts, stops, backs up, restores, upgrades and rolls back existing ones. The native Windows install is found and
+recorded, not yet managed.
 
 ## Install
 
@@ -71,6 +72,10 @@ worker limits, IPv6) are refused rather than dropped.
 - **SplatMe's splat node**, and which WebODM stack it serves (the Docker network it joined).
 - **WebODM's native Windows install**, from its entry in the Windows registry. This works on Windows, and from WSL
   through its Windows interop.
+
+Run on Windows, Geoctl also lists the Docker stacks started inside WSL (Windows' `docker` reaches the same engine), but
+it does not manage them: their folders are Linux paths it cannot open. Run Geoctl inside that WSL distro for those.
+Docker installs whose folder is on a Windows drive are managed from Windows.
 
 ## Settings
 

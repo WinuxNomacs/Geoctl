@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl.backends.docker import NODE, SERVICES, DockerBackend, P
-from geoctl.discover import Found, docker_stacks
+from geoctl.discover import WSL_NOTE, Found, docker_stacks, wsl_hosted
 
 LEVELS = ("ok", "info", "warning", "problem")
 # Containers that stopped within this many seconds of each other stopped together (Docker or the machine shut down).
@@ -105,6 +105,9 @@ class Doctor:
         self.findings.append(Finding(check, level, message, fix, fix_id))
 
     async def run(self) -> list[Finding]:
+        if wsl_hosted(self.i.webodm_dir, self.b.platform):
+            self.add("install", "problem", "not checked from Windows: " + WSL_NOTE.format(location=self.i.webodm_dir))
+            return self.findings
         ok, why = await self.b.docker_ok()
         if not ok:
             self.add("docker", "problem", why, "start Docker Desktop (or the Docker service), then run doctor again")

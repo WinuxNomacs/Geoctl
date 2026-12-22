@@ -305,6 +305,7 @@ class DockerBackend:
         return line if line.startswith(("gpu", "cpu")) else ""
 
     async def status(self) -> dict[str, Any]:
+        self.require_local()
         s: dict[str, Any] = {
             "install": self.install.name,
             "project": self.project,
@@ -349,6 +350,7 @@ class DockerBackend:
         return s
 
     async def logs(self, service: str, tail: int = 200, since: str = "") -> str:
+        self.require_local()
         if service not in SERVICES:
             raise GeoctlError("usage", f"unknown service {service!r} (one of: {', '.join(SERVICES)})")
         c = (await self.containers()).get(service)
@@ -440,13 +442,17 @@ class DockerBackend:
                 "it is done, or use --force",
             )
 
-    def require_checkout(self) -> None:
+    def require_local(self) -> None:
+        """A Docker install inside WSL is managed by the Geoctl in that distro, not by one run on Windows."""
         if wsl_hosted(self.install.webodm_dir, self.platform):
             raise Refused(
                 "wsl_install",
                 f"install {self.install.name} is not managed from Windows: "
                 + WSL_NOTE.format(location=self.install.webodm_dir),
             )
+
+    def require_checkout(self) -> None:
+        self.require_local()
         if not (Path(self.install.webodm_dir) / "webodm.sh").exists():
             raise GeoctlError("not_installed", f"no WebODM checkout at {self.install.webodm_dir}: run geoctl install")
 

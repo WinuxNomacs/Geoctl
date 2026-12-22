@@ -48,8 +48,9 @@ def wsl_install(tmp_path: Path) -> Install:
 async def test_settings_naming_a_wsl_folder_are_refused_on_windows_before_anything_runs(tmp_path: Path) -> None:
     r = FakeRunner()
     b = DockerBackend(wsl_install(tmp_path), r, platform="win32")
-    with pytest.raises(Refused, match="not managed from Windows"):
-        await b.start()
+    for action in (b.start, b.stop, b.status, lambda: b.logs("webapp"), lambda: b.restart(), lambda: b.down()):
+        with pytest.raises(Refused, match="not managed from Windows"):
+            await action()
     assert r.calls == []
 
 

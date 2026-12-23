@@ -269,7 +269,7 @@ class DockerBackend:
             done = await self.docker(
                 "exec", webapp["Id"], "python", "/webodm/manage.py", "shell", "-c", BUSY_PY, timeout=60
             )
-            m = re.search(r"^BUSY (\d+)$", done.stdout, re.M) if done.ok else None
+            m = re.search(r"^BUSY (\d+)\r?$", done.stdout, re.M) if done.ok else None
             if not m:
                 busy.known = False
             elif int(m.group(1)):

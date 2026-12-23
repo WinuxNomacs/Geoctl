@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from geoctl.config import Config, Install, default_data_dir
-from geoctl.discover import WSL_NOTE, Found
+from geoctl.discover import NATIVE_NOTE, WSL_NOTE, Found
 from geoctl.output import GeoctlError, Refused
 
 # The native app's own web port when it runs with its window (resources/app/main.js).
@@ -41,6 +41,8 @@ def splatnode_for(found: list[Found], stack: Found) -> Found | None:
 
 def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str = "", log_dir: str = "") -> Install:
     data = default_data_dir(name)
+    if stack.details.get("windows_only"):
+        raise Refused("windows_only", f"{stack.id} is not adopted here: {NATIVE_NOTE}")
     if stack.details.get("wsl"):
         raise Refused("wsl_install", f"{stack.id} is not adopted here: " + WSL_NOTE.format(location=stack.location))
     if stack.kind == "docker":

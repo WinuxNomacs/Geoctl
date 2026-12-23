@@ -1,4 +1,4 @@
-"""`geoctl doctor` for WebODM's native Windows app: read-only, from the app's files and processes, like doctor.py's."""
+"""`geoctl doctor` for WebODM's native desktop app: read-only, from the app's files and processes, like doctor.py's."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
-from geoctl.backends.native_windows import DUMP_GLOB, EXE, NativeWindowsBackend
+from geoctl.backends.native import DUMP_GLOB, NativeBackend
+from geoctl.backends.native_windows import NativeWindowsBackend
 from geoctl.doctor import LOW_DISK_SHARE, OLD_BACKUP_DAYS, Finding, _size
 
 # Inno Setup's uninstall log names each file it will delete, in UTF-16; one listing the database folder deletes it.
@@ -21,7 +22,7 @@ def _folder_size(folder: Path) -> int:
 
 
 class NativeDoctor:
-    def __init__(self, backend: NativeWindowsBackend) -> None:
+    def __init__(self, backend: NativeBackend) -> None:
         self.b = backend
         self.i = backend.install
         self.findings: list[Finding] = []
@@ -30,17 +31,18 @@ class NativeDoctor:
         self.findings.append(Finding(check, level, message, fix))
 
     async def run(self) -> list[Finding]:
-        self.b.require_windows()
+        self.b.require_platform()
         folder = Path(self.i.webodm_dir)
-        if not (folder / EXE).is_file():
-            self.add("install", "problem", f"no {EXE} in {folder}", "geoctl discover finds where it is")
+        if not self.b.exe.is_file():
+            self.add("install", "problem", f"no {self.b.APP} in {folder}", "geoctl discover finds where it is")
             return self.findings
         self.add("install", "ok", f"WebODM {self.b.version() or 'unknown'} (native, build {self.b.build() or '?'})")
         await self.check_state()
         self.check_disks()
         self.check_backups()
-        self.check_uninstaller()
-        self.check_old_db_copy()
+        if isinstance(self.b, NativeWindowsBackend):
+            self.check_uninstaller()
+            self.check_old_db_copy()
         return self.findings
 
     async def check_state(self) -> None:
@@ -58,7 +60,7 @@ class NativeDoctor:
         if s["answers"]:
             self.add("state", "ok", f"WebODM runs (PID {s['pid']}, {s['mode']} mode) and answers at {s['url']}")
         else:
-            log = self.b.app / "logs" / "app.log"
+            log = self.b.logs / "app.log"
             self.add("state", "problem", f"WebODM runs (PID {s['pid']}) but {s['url']} does not answer", f"see {log}")
         p = s["processing"]
         if not p["known"]:
@@ -101,7 +103,7 @@ class NativeDoctor:
         old = age > OLD_BACKUP_DAYS
         msg = f"{len(dumps)} backup(s); the newest, {newest.name}, is {age} day(s) old"
         self.add("backups", "info" if old else "ok", msg, "geoctl backup" if old else "")
-        missing = [n for n in ("creds.json", "secret_key.py") if not (folder / n).exists()]
+        missing = [n for n in self.b.kept_files if not (folder / n).exists()]
         if missing:
             self.add(
                 "backups", "warning", f"not kept with the backups: {', '.join(missing)}", "geoctl backup copies them"

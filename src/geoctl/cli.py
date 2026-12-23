@@ -177,7 +177,7 @@ def status_lines(s: dict[str, Any]) -> list[str]:
 
 def native_status_lines(s: dict[str, Any]) -> list[str]:
     if not s["installed"]:
-        return [f"{s['install']}: no WebODM.exe in {s['webodm_dir']}"]
+        return [f"{s['install']}: no {s['app']} in {s['webodm_dir']}"]
     lines = [
         f"{s['install']}: WebODM {s['version'] or 'unknown'} (native, build {s['build'] or '?'}) at {s['webodm_dir']}"
     ]

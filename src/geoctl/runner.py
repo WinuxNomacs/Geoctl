@@ -84,6 +84,29 @@ class Runner:
             err.decode(errors="replace"),
         )
 
+    async def spawn(self, args: Sequence[str], *, cwd: str | None = None) -> int | None:
+        """Starts a program that keeps running (an app that serves until it is quit) without waiting for it, detached
+        from this process and its console; its PID, or None when it is not there."""
+        import subprocess
+
+        flags = 0
+        if sys.platform == "win32":
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.Popen,
+                list(args),
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                start_new_session=sys.platform != "win32",
+            )
+        except FileNotFoundError:
+            return None
+        return proc.pid
+
     async def run_as_admin(self, program: str, parameters: str, *, timeout: float | None = None) -> Completed:
         """Windows only: runs a program as administrator through one UAC prompt (say first that it is coming), and
         waits for it. Only its exit code comes back. `parameters` is the command line after the program, as Windows

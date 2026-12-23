@@ -243,10 +243,18 @@ WSL_NOTE = (
 )
 
 
+NATIVE_NOTE = "WebODM's native Windows app: manage it with Geoctl run on Windows"
+
+
 async def discover(runner: Runner, timeout: float = 20, platform: str | None = None) -> tuple[list[Found], list[str]]:
     stacks, warnings = await docker_stacks(runner, timeout)
     for f in stacks:
         if wsl_hosted(f.location, platform):
             f.details["wsl"] = True
             f.notes.append(WSL_NOTE.format(location=f.location))
-    return stacks + await native_windows(runner, timeout), warnings
+    natives = await native_windows(runner, timeout)
+    if (platform or HOST_PLATFORM) != "win32":
+        for f in natives:  # seen from WSL through Windows interop
+            f.details["windows_only"] = True
+            f.notes.append(NATIVE_NOTE)
+    return stacks + natives, warnings

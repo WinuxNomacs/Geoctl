@@ -14,6 +14,7 @@ from typing import Any, TextIO
 from geoctl import __version__, adopt, config, discover, doctor, fix, wsl
 from geoctl.backends import docker_backup, docker_install, docker_upgrade
 from geoctl.backends.docker import DockerBackend
+from geoctl.backends.native_windows import NativeWindowsBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
 
@@ -32,11 +33,25 @@ class Context:
     def install(self) -> config.Install:
         return self.load_config().get(getattr(self.args, "install", None))
 
+    def native(self) -> NativeWindowsBackend | None:
+        """The native Windows backend when the install is one, for the commands it has; None for a Docker install."""
+        install = self.install()
+        if install.kind != "windows-native":
+            return None
+        if self.as_json:
+            return NativeWindowsBackend(install, self.runner)
+        return NativeWindowsBackend(
+            install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w)
+        )
+
     def backend(self, install: config.Install | None = None) -> DockerBackend:
         install = install or self.install()
         if install.kind != "docker":
+            command = " ".join(
+                w for w in (getattr(self.args, "command", ""), getattr(self.args, "plugin_command", "")) if w
+            )
             raise GeoctlError(
-                "not_yet", f"{install.name} is a {install.kind} install: Geoctl does not manage those yet"
+                "not_yet", f"{install.name} is a {install.kind} install: geoctl {command} does not handle those yet"
             )
         # Progress goes to stderr as it happens, for a person; with --json, warnings go in the result instead.
         if self.as_json:
@@ -160,7 +175,27 @@ def status_lines(s: dict[str, Any]) -> list[str]:
     return lines
 
 
+def native_status_lines(s: dict[str, Any]) -> list[str]:
+    if not s["installed"]:
+        return [f"{s['install']}: no WebODM.exe in {s['webodm_dir']}"]
+    lines = [
+        f"{s['install']}: WebODM {s['version'] or 'unknown'} (native, build {s['build'] or '?'}) at {s['webodm_dir']}"
+    ]
+    if not s["running"]:
+        return [*lines, "not running"]
+    lines.append(
+        f"running (PID {s['pid']}, {s['mode']} mode): {s['url']} " + ("answers" if s["answers"] else "does not answer")
+    )
+    p = s["processing"]
+    lines.append("processing: " + (("; ".join(p["reasons"]) or "nothing") if p["known"] else "cannot tell"))
+    return lines
+
+
 async def cmd_status(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        ns = await native.status()
+        return Result(data=ns, lines=native_status_lines(ns))
     s = await ctx.backend().status()
     return Result(data=s, lines=status_lines(s))
 
@@ -232,7 +267,24 @@ async def cmd_wsl_compact(ctx: Context) -> Result:
     return Result(data=r, lines=lines, warnings=w.warnings if ctx.as_json else [])
 
 
+async def _native_lifecycle(ctx: Context, n: NativeWindowsBackend, action: str) -> Result:
+    if action == "down":
+        raise GeoctlError("usage", "the native app has no containers to remove: geoctl stop stops it")
+    if getattr(ctx.args, "mode", None):
+        raise GeoctlError("usage", "--gpu and --cpu are for Docker installs: the native app picks its own")
+    force = ctx.args.force
+    data = await (n.start(force) if action == "start" else n.restart(force) if action == "restart" else n.stop(force))
+    if action == "stop":
+        line = "WebODM stopped" if data["stopped"] else "WebODM was not running"
+    else:
+        line = f"WebODM runs at {data['url']} ({data['mode']} mode)"
+    return Result(data=data, lines=[line], warnings=n.warnings if ctx.as_json else [])
+
+
 async def _lifecycle(ctx: Context, action: str) -> Result:
+    native = ctx.native()
+    if native is not None:
+        return await _native_lifecycle(ctx, native, action)
     b = ctx.backend()
     force, flag = ctx.args.force, getattr(ctx.args, "mode", None)
     if action == "start":
@@ -270,12 +322,20 @@ async def cmd_down(ctx: Context) -> Result:
 
 
 async def cmd_backup(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        nd = await native.backup()
+        return Result(data=nd, lines=[f"backup done: {nd['file']}"], warnings=native.warnings if ctx.as_json else [])
     b = ctx.backend()
     data = await docker_backup.backup(b)
     return Result(data=data, lines=[f"backup done: {data['file']}"], warnings=b.warnings if ctx.as_json else [])
 
 
 async def cmd_restore(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        nr = await native.restore(Path(ctx.args.dump), ctx.args.force)
+        return Result(data=nr, lines=[f"restored from {nr['restored_from']}"])
     b = ctx.backend()
     data = await docker_backup.restore(b, Path(ctx.args.dump), ctx.args.force)
     return Result(data=data, lines=[f"restored from {data['restored_from']}"])

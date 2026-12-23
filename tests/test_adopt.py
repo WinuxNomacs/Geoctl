@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from geoctl import config
+from geoctl import config, discover
 from geoctl.cli import main
 from tests import samples
 from tests.test_discover import PS, runner_with
@@ -68,7 +68,10 @@ def test_an_unknown_install_names_those_found(cfg_path: Path) -> None:
     assert code == 1 and "found: webodm" in doc["error"]["message"]  # type: ignore[index]
 
 
-def test_the_native_install_is_adopted_with_its_data_folders(cfg_path: Path) -> None:
+def test_the_native_install_is_adopted_on_windows_with_its_data_folders(
+    cfg_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(discover, "HOST_PLATFORM", "win32")
     r = runner_with([], reg=samples.REG_NATIVE, tasks="")
     r.on(*PS, stdout="")
     code, doc = run(r, "adopt", "C:\\WebODM", "--config", str(cfg_path))
@@ -76,6 +79,16 @@ def test_the_native_install_is_adopted_with_its_data_folders(cfg_path: Path) -> 
     install = config.load(cfg_path).installs["webodm"]
     assert install.kind == "windows-native" and install.port == 29800
     assert install.media_dir == "C:\\WebODM\\resources\\app\\data\\media"
+
+
+def test_the_native_install_seen_from_wsl_is_listed_but_not_adopted(cfg_path: Path) -> None:
+    r = runner_with([], reg=samples.REG_NATIVE, tasks="")
+    r.on(*PS, stdout="")
+    code, doc = run(r, "discover", "--config", str(cfg_path))
+    [native] = doc["data"]["installs"]  # type: ignore[index]
+    assert "Geoctl run on Windows" in native["notes"][0]
+    code, doc = run(r, "adopt", "C:\\WebODM", "--config", str(cfg_path))
+    assert code == 3 and not cfg_path.exists()
 
 
 def test_discover_shows_which_installs_are_managed(cfg_path: Path) -> None:

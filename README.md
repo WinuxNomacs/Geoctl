@@ -6,8 +6,8 @@ with installs it did not make: it finds what is already on a machine, checks its
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
 **Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
-starts, stops, backs up, restores, upgrades and rolls back existing ones. The native Windows install is found and
-recorded, not yet managed.
+starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
+Windows shows its status, starts and stops it, and backs up and restores its database; upgrades come next.
 
 ## Install
 
@@ -64,6 +64,22 @@ Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused (such as a stop while a t
 another program has the port. It starts WebODM with Docker Compose and upstream's Compose files, the way upstream's
 `webodm.sh` does, so it needs no bash. Options of `webodm.sh` that Geoctl does not handle yet (SSL, a settings file,
 worker limits, IPv6) are refused rather than dropped.
+
+## WebODM's native Windows app
+
+Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone), from the app's own files:
+
+- `status`: whether `WebODM.exe` runs, in which mode and on which port, its version, what it is processing.
+- `start`: the desktop app (`127.0.0.1:29800`, a window). Geoctl never starts the headless mode, which serves every
+  address on the network.
+- `stop`, `restart`: refused while something is processing; the database is stopped cleanly with the app's own
+  `pg_ctl`, then the app and its children are ended by the app's PID (the app has no stop command of its own).
+- `backup`: `pg_dump` with the app's own tools while it runs, with copies of its `.creds.json` and `secret_key.py`,
+  owner-only. `restore`: the app stopped, the database alone started, the dump loaded, then the app started again.
+
+The app's credentials are read from its `data\.creds.json` and passed to its tools in their environment; Geoctl never
+prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier
+installer lists the database files as its own, and its uninstaller deletes them.
 
 ## What `discover` finds
 

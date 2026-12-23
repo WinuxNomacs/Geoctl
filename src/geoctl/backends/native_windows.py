@@ -18,7 +18,6 @@ import asyncio
 import json
 import re
 import shutil
-import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
@@ -26,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from geoctl import net
+from geoctl import discover, net
 from geoctl.backends.docker import BUSY_PY, Busy, HttpGet, _http_get
 from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry
 from geoctl.config import Install
@@ -73,7 +72,7 @@ class NativeWindowsBackend:
         http: HttpGet = _http_get,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
-        platform: str = sys.platform,
+        platform: str | None = None,
         say: Callable[[str], None] | None = None,
         warn: Callable[[str], None] | None = None,
         fetch: net.Fetch = net.fetch,
@@ -84,7 +83,7 @@ class NativeWindowsBackend:
         self.http = http
         self.sleep = sleep
         self.clock = clock
-        self.platform = platform
+        self.platform = platform or discover.HOST_PLATFORM
         self.say = say or (lambda line: None)
         self._warn = warn
         self.warnings: list[str] = []

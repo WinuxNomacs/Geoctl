@@ -1,4 +1,6 @@
+import io
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -98,12 +100,28 @@ class App:
         return Completed(cmd, 0)
 
     def python(self, cmd: tuple[str, ...]) -> Completed:
+        if "GEOCTL-PLUGIN-OK" in cmd[-1]:
+            return self.install_plugin(cmd)
         # As on Windows: Django's banner, then the line, with CRLF line ends.
         out = f"23 objects imported automatically (use -v 2 for details).\r\n\r\nBUSY {self.busy}\r\n"
         return Completed(cmd, 0, out) if self.db_up else Completed(cmd, 1, "", "no database")
 
+    def install_plugin(self, cmd: tuple[str, ...]) -> Completed:
+        """PLUGIN_PY, as the app's Python runs it: the zip's folder into the plugins folder, then the zip removed."""
+        env = self.r.envs[-1]
+        zp = Path(env["GEOCTL_PLUGIN_ZIP"])
+        assert net.sha256_file(zp) == env["GEOCTL_SHA256"] and env["EVENTLET_NO_GREENDNS"] == "yes"
+        with zipfile.ZipFile(zp) as z:
+            z.extractall(self.app / "data/media/plugins")
+            name = z.namelist()[0].split("/")[0]
+        zp.unlink()
+        return Completed(cmd, 0, f'GEOCTL-PLUGIN-OK {{"name": "{name}", "upgraded": false}}\r\n')
+
     def http(self, url: str, timeout: float, headers: dict[str, str] | None) -> tuple[int | None, str]:
-        return (200, "") if self.running and self.web_answers and ":29800/" in url else (None, "refused")
+        if not (self.running and self.web_answers):
+            return (None, "refused")
+        port = ":8000/" if "--headless-mode" in self.running[0]["CommandLine"] else ":29800/"
+        return (200, "") if port in url else (None, "refused")
 
     def backend(self, platform: str = "win32") -> NativeWindowsBackend:
         install = Install(
@@ -393,3 +411,104 @@ async def test_rollback_reinstalls_the_previous_release_and_puts_back_the_databa
     assert rel.installed == ["4.1.2", "4.1.0"] and r["version"] == "4.1.0"
     assert (app.app / "data/db/base/1").read_text() == "rows" and app.running
     assert any(u.endswith("/tags/v4.1.0") for u in rel.fetched)
+
+
+# --- doctor -------------------------------------------------------------------------------------------------------
+
+
+def levels(findings: list[Any]) -> dict[str, str]:
+    return {f.check: f.level for f in findings}
+
+
+async def test_doctor_of_a_running_idle_app_with_a_backup_finds_nothing_wrong(app: App) -> None:
+    from geoctl.doctor_native import NativeDoctor
+
+    app.start_app()
+    await app.backend().backup()
+    found = await NativeDoctor(app.backend()).run()
+    assert {f.level for f in found} == {"ok"}
+    assert levels(found)["processing"] == "ok" and "29800" in next(f for f in found if f.check == "state").message
+
+
+async def test_doctor_warns_of_headless_mode_and_an_uninstaller_that_deletes_the_database(app: App) -> None:
+    from geoctl.doctor_native import NativeDoctor
+
+    app.start_app("--headless-mode")
+    log = "Inno Setup Uninstall Log (b)\0" + "{app}\\resources\\app\\data\\db\\PG_VERSION"
+    (app.folder / "unins000.dat").write_bytes(log.encode("utf-16-le"))
+    found = {(f.check, f.level) for f in await NativeDoctor(app.backend()).run()}
+    assert {("state", "warning"), ("state", "ok"), ("uninstaller", "warning")} <= found
+
+
+async def test_doctor_of_a_stopped_app_says_so_and_notes_the_old_database_copy(app: App) -> None:
+    from geoctl.doctor_native import NativeDoctor
+
+    (app.app / "data/db-backup-9.6").mkdir()
+    (app.app / "data/db-backup-9.6/PG_VERSION").write_text("9.6\n")
+    (app.folder / "unins000.dat").write_bytes("data\\media\\".encode("utf-16-le"))
+    found = levels(await NativeDoctor(app.backend()).run())
+    assert found["state"] == "info" and found["leftover"] == "info" and found["backups"] == "warning"
+    assert "uninstaller" not in found and "processing" not in found
+
+
+# --- plugins ------------------------------------------------------------------------------------------------------
+
+
+def plugin_zip(name: str = "tweakui") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"{name}/manifest.json", '{"version": "1.3.0"}')
+        z.writestr(f"{name}/plugin.py", "")
+    return buf.getvalue()
+
+
+def index_fetch(zip_bytes: bytes, min_version: str = "4.0.0") -> Any:
+    entry = {
+        "id": "tweakui",
+        "version": "1.3.0",
+        "webodmMinVersion": min_version,
+        "url": "/source/tweakui.zip",
+        "sha256": "0" * 64,
+        "prebuilt_url": "/prebuilt/tweakui.zip",
+        "prebuilt_sha256": net.sha256(zip_bytes),
+    }
+    fetched: list[str] = []
+
+    def fetch(url: str, timeout: float) -> bytes:
+        fetched.append(url)
+        if url.endswith("/index.json"):
+            return json.dumps({"plugins": [entry]}).encode()
+        if url.endswith("/prebuilt/tweakui.zip"):
+            return zip_bytes
+        raise GeoctlError("download", url)
+
+    fetch.fetched = fetched  # type: ignore[attr-defined]
+    return fetch
+
+
+async def test_a_plugin_from_the_index_is_its_prebuilt_zip_installed_after_a_backup_then_a_restart(app: App) -> None:
+    app.start_app()
+    b = app.backend()
+    b.fetch = index_fetch(plugin_zip())
+    r = await b.plugin_install("tweakui")
+    assert (app.app / "data/media/plugins/tweakui/manifest.json").exists() and Path(r["backup"]).exists()
+    assert any(u.endswith("/prebuilt/tweakui.zip") for u in b.fetch.fetched)
+    names = [c[0].rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for c in app.r.calls]
+    assert names.index("pg_dump.exe") < names.index("taskkill.exe") < names.index("(spawn)") and app.running
+
+
+async def test_a_plugin_zip_given_by_path_is_installed_and_left_where_it_was(app: App, tmp_path: Path) -> None:
+    app.start_app()
+    given = tmp_path / "geojson.zip"
+    given.write_bytes(plugin_zip("geojson"))
+    await app.backend().plugin_install(str(given), net.sha256_file(given))
+    assert given.exists() and (app.app / "data/media/plugins/geojson").is_dir()
+
+
+async def test_a_plugin_that_needs_a_newer_webodm_is_refused_before_anything_changes(app: App) -> None:
+    app.start_app()
+    b = app.backend()
+    b.fetch = index_fetch(plugin_zip(), min_version="4.1.2")
+    with pytest.raises(Refused, match="needs WebODM 4.1.2"):
+        await b.plugin_install("tweakui")
+    assert not app.r.ran(str(app.app / "apps/pgsql18/bin/pg_dump.exe")) and not (app.root / "backups").exists()

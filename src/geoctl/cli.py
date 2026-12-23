@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from geoctl import __version__, adopt, config, discover, doctor, fix, wsl
+from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, wsl
 from geoctl.backends import docker_backup, docker_install, docker_upgrade
 from geoctl.backends.docker import DockerBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
@@ -206,7 +206,11 @@ async def cmd_logs(ctx: Context) -> Result:
 
 
 async def cmd_doctor(ctx: Context) -> Result:
-    findings = await doctor.Doctor(ctx.backend()).run()
+    native = ctx.native()
+    if native is not None:
+        findings = await doctor_native.NativeDoctor(native).run()
+    else:
+        findings = await doctor.Doctor(ctx.backend()).run()
     counts = doctor.summary(findings)
     lines = []
     for f in findings:
@@ -429,8 +433,14 @@ async def cmd_rollback(ctx: Context) -> Result:
 
 
 async def cmd_plugin_install(ctx: Context) -> Result:
-    b = ctx.backend()
-    r = await docker_upgrade.Upgrader(b).plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
+    native = ctx.native()
+    b: DockerBackend | NativeWindowsBackend
+    if native is not None:
+        b = native
+        r = await native.plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
+    else:
+        b = ctx.backend()
+        r = await docker_upgrade.Upgrader(b).plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
     word = "updated" if r["upgraded"] else "installed"
     return Result(
         data=r,

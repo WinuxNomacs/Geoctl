@@ -19,6 +19,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -27,6 +28,7 @@ from typing import Any
 
 from geoctl import net
 from geoctl.backends.docker import BUSY_PY, Busy, HttpGet, _http_get
+from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry
 from geoctl.config import Install
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
@@ -565,3 +567,77 @@ class NativeWindowsBackend:
         await self.start(force)
         self.log_action(f"rollback result=ok to={record['from']}")
         return {"rolled_back_to": record["from"], "version": self.version()}
+
+    # --- plugins ----------------------------------------------------------------------------------------------------
+
+    async def install_plugin_zip(self, zip_path: Path, sha256: str, plugin_id: str = "") -> dict[str, Any]:
+        """WebODM's own Install Plugins steps (PLUGIN_PY), run by the app's Python on a copy of the zip it removes."""
+        if net.sha256_file(zip_path) != sha256.lower():
+            raise GeoctlError("checksum", f"{zip_path}'s SHA-256 does not match {sha256}")
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / "plugin.zip"
+            shutil.copyfile(zip_path, copy)
+            env = {
+                **self.python_env(),
+                "GEOCTL_PLUGIN_ZIP": str(copy),
+                "GEOCTL_SHA256": sha256.lower(),
+                "GEOCTL_PLUGIN": plugin_id,
+            }
+            done = await self.runner.run(
+                [str(self.python_dir / "python.exe"), "manage.py", "shell", "-c", PLUGIN_PY],
+                timeout=600,
+                cwd=str(self.webodm),
+                env=env,
+            )
+        m = re.search(r"^GEOCTL-PLUGIN-OK (\{.*\})\r?$", done.stdout, re.M)
+        if not m:
+            why = (done.stderr.strip().splitlines() or ["the install failed"])[-1]
+            raise GeoctlError("plugin_install", f"the plugin install failed: {why}")
+        info: dict[str, Any] = json.loads(m.group(1))
+        self.log_action(f"plugin {info['name']} result=ok upgraded={info['upgraded']}")
+        return info
+
+    async def plugin_install(self, target: str, sha256: str = "", force: bool = False) -> dict[str, Any]:
+        """A plugin from WebODM's index (by id, its prebuilt zip: the app cannot build plugins) or from a zip file:
+        a backup first, then the install, then a restart so its pages answer."""
+        from geoctl.doctor import version_gt
+
+        self.require_installed()
+        if await self.main_process() is None:
+            raise GeoctlError("not_running", "WebODM is not running: geoctl start first")
+        await self.require_idle("installing a plugin (which restarts WebODM)", force)
+        zip_path = Path(target)
+        if zip_path.suffix.lower() == ".zip" or zip_path.exists():
+            if not zip_path.is_file():
+                raise GeoctlError("no_file", f"no file {zip_path}")
+            sha = sha256 or net.sha256_file(zip_path)
+            if not sha256:
+                self.note(f"no --sha256 given: installing {zip_path.name} as it is (SHA-256 {sha})")
+            entry = None
+        else:
+            try:
+                index = json.loads(await net.fetch_async(PLUGIN_INDEX + "/index.json", 60, self.fetch))
+            except (GeoctlError, json.JSONDecodeError):
+                raise GeoctlError("unreachable", f"{PLUGIN_INDEX} does not answer") from None
+            entry = plugin_entry(index if isinstance(index, dict) else {}, target, can_build=False)
+            if entry is None:
+                raise GeoctlError("not_found", f"no plugin {target!r} in WebODM's plugin index")
+            if entry["min"] and version_gt(entry["min"], self.version()):
+                raise Refused(
+                    "needs_newer_webodm",
+                    f"{target} {entry['version']} needs WebODM {entry['min']} (this one is {self.version()}): "
+                    "geoctl upgrade first",
+                )
+            sha = entry["sha256"]
+        backup = await self.backup()
+        if entry is None:
+            info = await self.install_plugin_zip(zip_path, sha)
+        else:
+            data = await net.fetch_async(entry["url"], DOWNLOAD_TIMEOUT, self.fetch)
+            with tempfile.TemporaryDirectory() as tmp:
+                downloaded = Path(tmp) / "plugin.zip"
+                downloaded.write_bytes(data)
+                info = await self.install_plugin_zip(downloaded, sha, target)
+        self.say("restarting so the plugin's pages answer")
+        await self.restart(force=True)
+        return {**info, "backup": backup["file"]}

@@ -7,8 +7,8 @@ It works with WebODM. Geoctl is not officially associated with WebODM or its pro
 
 **Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
 starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
-Windows shows its status, starts and stops it, backs up and restores its database, and upgrades it to WebODM's latest
-release (and rolls it back).
+Windows shows its status and health, starts and stops it, backs up and restores its database, installs plugins, and
+upgrades it to WebODM's latest release (and rolls it back).
 
 ## Install
 
@@ -77,6 +77,11 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
   `pg_ctl`, then the app and its children are ended by the app's PID (the app has no stop command of its own).
 - `backup`: `pg_dump` with the app's own tools while it runs, with copies of its `.creds.json` and `secret_key.py`,
   owner-only. `restore`: the app stopped, the database alone started, the dump loaded, then the app started again.
+- `doctor`: read-only: whether it runs and answers, headless mode (a warning: it serves the whole network), what is
+  processing, free disk, the backups, an uninstaller that would delete the database, and the app's leftover
+  `db-backup-9.6` copy from its Postgres upgrade (Geoctl leaves it).
+- `plugin install <id or zip>`: WebODM's own Install Plugins steps run by the app's Python (from the index, the
+  prebuilt zip: the app cannot build plugins), after a backup, then a restart.
 - `check`: the installed version against WebODM's latest release on GitHub.
 - `upgrade`: refused while something is processing. Downloads the release's `WebODM_Setup.exe` (checked against the
   release's SHA-256; the last two are kept in the backup folder's `installers`), takes a backup, stops the app, copies

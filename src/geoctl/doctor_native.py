@@ -1,0 +1,132 @@
+"""`geoctl doctor` for WebODM's native Windows app: read-only, from the app's files and processes, like doctor.py's."""
+
+from __future__ import annotations
+
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+
+from geoctl.backends.native_windows import DUMP_GLOB, EXE, NativeWindowsBackend
+from geoctl.doctor import LOW_DISK_SHARE, OLD_BACKUP_DAYS, Finding, _size
+
+# Inno Setup's uninstall log names each file it will delete, in UTF-16; one listing the database folder deletes it.
+UNINSTALL_LOG = "unins000.dat"
+DB_IN_LOG = "data\\db\\".encode("utf-16-le")
+# The app's own copy of the database from its Postgres 9.6 to 18 upgrade, which it never removes.
+OLD_DB_COPY = "db-backup-9.6"
+
+
+def _folder_size(folder: Path) -> int:
+    return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
+
+
+class NativeDoctor:
+    def __init__(self, backend: NativeWindowsBackend) -> None:
+        self.b = backend
+        self.i = backend.install
+        self.findings: list[Finding] = []
+
+    def add(self, check: str, level: str, message: str, fix: str = "") -> None:
+        self.findings.append(Finding(check, level, message, fix))
+
+    async def run(self) -> list[Finding]:
+        self.b.require_windows()
+        folder = Path(self.i.webodm_dir)
+        if not (folder / EXE).is_file():
+            self.add("install", "problem", f"no {EXE} in {folder}", "geoctl discover finds where it is")
+            return self.findings
+        self.add("install", "ok", f"WebODM {self.b.version() or 'unknown'} (native, build {self.b.build() or '?'})")
+        await self.check_state()
+        self.check_disks()
+        self.check_backups()
+        self.check_uninstaller()
+        self.check_old_db_copy()
+        return self.findings
+
+    async def check_state(self) -> None:
+        s = await self.b.status()
+        if not s["running"]:
+            self.add("state", "info", "WebODM is not running", "geoctl start")
+            return
+        if s["mode"] == "headless":
+            self.add(
+                "state",
+                "warning",
+                f"WebODM runs in headless mode (PID {s['pid']}), serving every address on port {s['port']}",
+                "geoctl restart starts the desktop mode (127.0.0.1 only)",
+            )
+        if s["answers"]:
+            self.add("state", "ok", f"WebODM runs (PID {s['pid']}, {s['mode']} mode) and answers at {s['url']}")
+        else:
+            log = self.b.app / "logs" / "app.log"
+            self.add("state", "problem", f"WebODM runs (PID {s['pid']}) but {s['url']} does not answer", f"see {log}")
+        p = s["processing"]
+        if not p["known"]:
+            self.add("processing", "warning", "cannot tell whether something is processing: stop and restart refuse")
+        elif p["reasons"]:
+            self.add("processing", "info", "; ".join(p["reasons"]) + ": stop, restart and upgrade wait for it")
+        else:
+            self.add("processing", "ok", "nothing is processing")
+
+    def check_disks(self) -> None:
+        seen: set[int] = set()
+        for what, path in (("data", self.b.data), ("backups", Path(self.i.backup_dir) if self.i.backup_dir else None)):
+            if path is None or not path.exists():
+                continue
+            try:
+                usage, dev = shutil.disk_usage(path), path.stat().st_dev
+            except OSError:
+                continue
+            if dev in seen:
+                continue
+            seen.add(dev)
+            share = usage.free / usage.total if usage.total else 0
+            msg = f"{what} disk ({path}): {_size(usage.free)} free of {_size(usage.total)} ({share:.0%})"
+            if share < LOW_DISK_SHARE:
+                self.add("disk", "warning", msg, "free space before processing large datasets or upgrading")
+            else:
+                self.add("disk", "ok", msg)
+
+    def check_backups(self) -> None:
+        if not self.i.backup_dir:
+            self.add("backups", "warning", "no backup_dir in the settings: backup and upgrade refuse", "geoctl adopt")
+            return
+        folder = Path(self.i.backup_dir)
+        dumps = sorted(folder.glob(DUMP_GLOB)) if folder.is_dir() else []
+        if not dumps:
+            self.add("backups", "warning", f"no database backup in {folder}", "geoctl backup (WebODM must run)")
+            return
+        newest = dumps[-1]
+        age = (datetime.now(UTC) - datetime.fromtimestamp(newest.stat().st_mtime, UTC)).days
+        old = age > OLD_BACKUP_DAYS
+        msg = f"{len(dumps)} backup(s); the newest, {newest.name}, is {age} day(s) old"
+        self.add("backups", "info" if old else "ok", msg, "geoctl backup" if old else "")
+        missing = [n for n in ("creds.json", "secret_key.py") if not (folder / n).exists()]
+        if missing:
+            self.add(
+                "backups", "warning", f"not kept with the backups: {', '.join(missing)}", "geoctl backup copies them"
+            )
+
+    def check_uninstaller(self) -> None:
+        log = Path(self.i.webodm_dir) / UNINSTALL_LOG
+        try:
+            lists_db = DB_IN_LOG in log.read_bytes()
+        except OSError:
+            return
+        if lists_db:
+            self.add(
+                "uninstaller",
+                "warning",
+                f"the app's uninstaller ({log.with_suffix('.exe').name}) deletes its database: its log lists data\\db",
+                f"never run it without a copy of {self.b.data}",
+            )
+
+    def check_old_db_copy(self) -> None:
+        old = self.b.data / OLD_DB_COPY
+        if old.is_dir():
+            self.add(
+                "leftover",
+                "info",
+                f"{old} ({_size(_folder_size(old))}) is the app's copy of its database from before Postgres 18",
+                "it can be deleted by hand once the database is known good (Geoctl leaves it)",
+            )

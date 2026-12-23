@@ -5,15 +5,18 @@ Compose files), so a stack is found whether it was started by webodm.sh, by hand
 stack when its `webapp` service runs a `webodm_webapp` image. SplatMe's splat node is found the same way.
 
 WebODM's native Windows install (no Docker) is found from its Inno Setup uninstall entry in the registry, read with
-`reg.exe` (on Windows, and from WSL through its Windows interop).
+`reg.exe` (on Windows, and from WSL through its Windows interop). Its macOS app is found in the Applications
+folders, by its bundle identifier.
 """
 
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from geoctl.runner import Runner
@@ -52,7 +55,7 @@ class Container:
 class Found:
     """One install found: what it is, where, what state it is in, and what Geoctl could manage of it."""
 
-    kind: str  # docker | splatnode | windows-native
+    kind: str  # docker | splatnode | windows-native | macos-native
     id: str  # Compose project name, or the install folder
     location: str  # the Compose working folder, or the install folder
     state: str  # running | partly running | stopped | unknown
@@ -227,6 +230,53 @@ async def native_windows(runner: Runner, timeout: float = 20) -> list[Found]:
     return found
 
 
+# WebODM's macOS app: its bundle identifier, and its program inside the bundle.
+MACOS_BUNDLE_ID = "org.webodm.desktop"
+MACOS_EXE = "Contents/MacOS/WebODM"
+MACOS_PS = ("/bin/ps", "-axww", "-o", "pid=,command=")
+
+
+def macos_main(ps_output: str, exe: str) -> tuple[int, str] | None:
+    """(PID, options) of the app itself among `MACOS_PS`'s lines, or None when it does not run.
+
+    NodeODX runs from the same program (Electron as Node, with its index.js), and Electron's helpers may carry --type=.
+    """
+    for line in ps_output.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        command = command.strip()
+        if not pid.isdigit() or not (command == exe or command.startswith(exe + " ")):
+            continue
+        options = command[len(exe) :].strip()
+        if "--type=" not in options and "/NodeODX/index.js" not in options:
+            return int(pid), options
+    return None
+
+
+def macos_folders() -> list[Path]:
+    return [Path("/Applications"), Path.home() / "Applications"]
+
+
+async def native_macos(runner: Runner, timeout: float = 20, folders: list[Path] | None = None) -> list[Found]:
+    """WebODM's native macOS apps, by the bundle identifier in their Info.plist (whatever the app was renamed to)."""
+    found: list[Found] = []
+    for folder in macos_folders() if folders is None else folders:
+        for bundle in sorted(folder.glob("*.app")):
+            try:
+                info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                continue  # not readable, or not an app: not WebODM's
+            if not isinstance(info, dict) or info.get("CFBundleIdentifier") != MACOS_BUNDLE_ID:
+                continue
+            details = {"version": str(info.get("CFBundleShortVersionString", ""))}
+            found.append(Found("macos-native", str(bundle), str(bundle), "unknown", details))
+    if found:
+        ps = await runner.run(MACOS_PS, timeout=timeout)
+        for f in found:
+            if ps.ok:
+                f.state = "running" if macos_main(ps.stdout, str(Path(f.location) / MACOS_EXE)) else "stopped"
+    return found
+
+
 # The platform Geoctl runs on; tests set it, as the stacks they describe have Linux folders.
 HOST_PLATFORM = sys.platform
 
@@ -257,4 +307,6 @@ async def discover(runner: Runner, timeout: float = 20, platform: str | None = N
         for f in natives:  # seen from WSL through Windows interop
             f.details["windows_only"] = True
             f.notes.append(NATIVE_NOTE)
+    if (platform or HOST_PLATFORM) == "darwin":
+        natives += await native_macos(runner, timeout)
     return stacks + natives, warnings

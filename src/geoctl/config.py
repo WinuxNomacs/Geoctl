@@ -21,7 +21,7 @@ from typing import Any
 
 from geoctl.output import GeoctlError
 
-KINDS = ("docker", "windows-native")
+KINDS = ("docker", "windows-native", "macos-native")
 GPU_MODES = ("auto", "gpu", "cpu")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 

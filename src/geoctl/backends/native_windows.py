@@ -363,6 +363,9 @@ class NativeWindowsBackend:
         deleted = []
         for old in existing[: max(0, len(existing) - self.install.backup_keep)]:
             old.unlink()
+            shutil.rmtree(old.with_suffix(".db"), ignore_errors=True)  # an upgrade's database copy goes with its dump
+            for log in (".install.log", ".rollback.log"):
+                old.with_suffix(log).unlink(missing_ok=True)
             deleted.append(old.name)
         self.log_action(f"backup result=ok file={final}")
         return {"file": str(final), "bytes": final.stat().st_size, "deleted": deleted}
@@ -533,7 +536,11 @@ class NativeWindowsBackend:
         if self.db_fingerprint() != before:
             self.note("the installer changed the database folder: putting back the copy taken before it ran")
             self.put_back_db(copy)
-        await self.start(force)  # nothing to do when the installer started the app at its end
+        try:
+            await self.start(force)  # nothing to do when the installer started the app at its end
+        except GeoctlError as e:
+            self.log_action(f"upgrade result=failed step=start from={have} to={self.version()}")
+            raise GeoctlError(e.code, f"{e.message}. geoctl rollback puts {have} back") from None
         self.log_action(f"upgrade result=ok from={have} to={self.version()}")
         return {"from": have, "to": self.version(), "changed": True, "backup": str(dump), "db_copy": str(copy)}
 

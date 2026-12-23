@@ -379,12 +379,34 @@ def check_lines(c: dict[str, Any]) -> list[str]:
     return lines
 
 
+def native_check_lines(c: dict[str, Any]) -> list[str]:
+    w = c["webodm"]
+    if w["status"] == "unknown":
+        return [f"WebODM {w['version']}: could not check ({w['detail']})"]
+    if w["status"] == "update":
+        return [f"WebODM: {w['version']} -> {w['latest']} (the release's Windows installer): geoctl upgrade applies it"]
+    return [f"WebODM: up to date ({w['version']}, the latest release)"]
+
+
 async def cmd_check(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        nc = await native.check()
+        return Result(data=nc, lines=native_check_lines(nc))
     c = await docker_upgrade.Upgrader(ctx.backend()).check()
     return Result(data=c, lines=check_lines(c))
 
 
 async def cmd_upgrade(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        nu = await native.upgrade(ctx.args.force)
+        lines = (
+            [f"WebODM: {nu['from']} -> {nu['to']}", f"upgrade done (backup: {nu['backup']})"]
+            if nu["changed"]
+            else [f"WebODM {nu['from']} is already the latest release"]
+        )
+        return Result(data=nu, lines=lines, warnings=native.warnings if ctx.as_json else [])
     b = ctx.backend()
     r = await docker_upgrade.Upgrader(b).upgrade(ctx.args.force)
     lines = [
@@ -398,6 +420,10 @@ async def cmd_upgrade(ctx: Context) -> Result:
 
 
 async def cmd_rollback(ctx: Context) -> Result:
+    native = ctx.native()
+    if native is not None:
+        nr = await native.rollback(ctx.args.force)
+        return Result(data=nr, lines=[f"rolled back to WebODM {nr['rolled_back_to']}"])
     r = await docker_upgrade.Upgrader(ctx.backend()).rollback(ctx.args.force)
     return Result(data=r, lines=[f"rolled back to commit {r['rolled_back_to'][:8]}"])
 

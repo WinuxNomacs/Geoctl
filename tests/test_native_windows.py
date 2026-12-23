@@ -206,6 +206,19 @@ async def test_a_backup_dumps_with_the_app_s_password_and_keeps_its_credentials(
     assert not any(PASSWORD in " ".join(c) for c in app.r.calls)  # in the environment only
 
 
+async def test_pruning_an_old_dump_removes_the_database_copy_taken_with_it(app: App) -> None:
+    app.start_app()
+    backups = app.root / "backups"
+    old = backups / "webodm-20000101-000000-4.1.0.dump"
+    (old.with_suffix(".db")).mkdir(parents=True)
+    for f in (old, old.with_suffix(".db") / "PG_VERSION", old.with_suffix(".install.log")):
+        f.write_text("x")
+    b = app.backend()
+    b.install.backup_keep = 1
+    kept = Path((await b.backup())["file"])
+    assert sorted(p.name for p in backups.iterdir() if p.name.startswith("webodm-")) == [kept.name]
+
+
 async def test_a_backup_needs_the_app_running(app: App) -> None:
     with pytest.raises(GeoctlError, match="not running"):
         await app.backend().backup()
@@ -336,6 +349,14 @@ async def test_an_installer_that_starts_the_app_itself_is_not_started_twice(app:
     rel.starts_app = True
     await backend_with(app, rel).upgrade()
     assert sum(1 for c in app.r.calls if c[0] == "(spawn)") == 0
+
+
+async def test_a_new_version_that_does_not_answer_says_how_to_roll_back(app: App, rel: Releases) -> None:
+    app.start_app()
+    b = backend_with(app, rel)
+    app.web_answers = False
+    with pytest.raises(GeoctlError, match="geoctl rollback puts 4.1.0 back"):
+        await b.upgrade()
 
 
 async def test_a_download_that_does_not_match_the_release_s_digest_changes_nothing(app: App, rel: Releases) -> None:

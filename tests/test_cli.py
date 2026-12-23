@@ -76,3 +76,17 @@ def test_splatnode_keeps_geoctl_s_own_options_and_passes_the_rest_on() -> None:
     _own_options(args)
     assert (args.config, args.install, args.json) == ("c.toml", "prod", True)
     assert args.splat_args == ["--trainer", "lichtfeld", "--name", "second"]
+
+
+def test_check_upgrade_and_rollback_of_a_native_install_go_to_the_native_backend(tmp_path: Path) -> None:
+    from tests.fakes import FakeRunner
+
+    path = tmp_path / "config.toml"
+    native = config.Install(name="win", kind="windows-native", webodm_dir=str(tmp_path / "WebODM"))
+    config.save(config.Config(path=path, installs={"win": native}))
+    r = FakeRunner()
+    for command in ("check", "upgrade", "rollback"):
+        out, err = io.StringIO(), io.StringIO()
+        code = main(["--config", str(path), command], runner=r, out=out, err=err)
+        assert code == 3 and "Geoctl run on Windows" in err.getvalue(), command
+    assert r.calls == []

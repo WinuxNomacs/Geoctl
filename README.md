@@ -7,7 +7,8 @@ It works with WebODM. Geoctl is not officially associated with WebODM or its pro
 
 **Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
 starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
-Windows shows its status, starts and stops it, and backs up and restores its database; upgrades come next.
+Windows shows its status, starts and stops it, backs up and restores its database, and upgrades it to WebODM's latest
+release (and rolls it back).
 
 ## Install
 
@@ -76,6 +77,14 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
   `pg_ctl`, then the app and its children are ended by the app's PID (the app has no stop command of its own).
 - `backup`: `pg_dump` with the app's own tools while it runs, with copies of its `.creds.json` and `secret_key.py`,
   owner-only. `restore`: the app stopped, the database alone started, the dump loaded, then the app started again.
+- `check`: the installed version against WebODM's latest release on GitHub.
+- `upgrade`: refused while something is processing. Downloads the release's `WebODM_Setup.exe` (checked against the
+  release's SHA-256; the last two are kept in the backup folder's `installers`), takes a backup, stops the app, copies
+  its stopped database folder beside the dump (`<dump>.db`), runs the installer silently (Windows asks once for
+  administrator rights), puts the database copy back if the installer changed it, and starts the app, which migrates
+  the database. The installer's log is `<dump>.install.log`.
+- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start. A
+  database copy is pruned with its dump.
 
 The app's credentials are read from its `data\.creds.json` and passed to its tools in their environment; Geoctl never
 prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier

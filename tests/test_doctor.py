@@ -169,7 +169,7 @@ async def test_backups_missing_old_or_without_the_secret_key_are_reported(checko
     backups.mkdir()
     dump = backups / "webodm-20260101-000000-abc.dump"
     dump.write_text("x")
-    old = time.time() - 40 * 86400
+    old = time.time() - 40.5 * 86400  # half a day of margin: Windows rounds file times
     os.utime(dump, (old, old))
     (checkout / ".secret_key").write_text("k")
     d, _ = doctor_for(checkout, samples.stock_stack(workdir=str(checkout)), backup_dir=str(backups))

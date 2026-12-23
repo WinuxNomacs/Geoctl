@@ -191,7 +191,7 @@ class NativeWindowsBackend:
             cwd=str(self.webodm),
             env=self.python_env(),
         )
-        m = re.search(r"^BUSY (\d+)$", done.stdout, re.M) if done.ok else None
+        m = re.search(r"^BUSY (\d+)\r?$", done.stdout, re.M) if done.ok else None
         if not m:
             busy.known = False
         elif int(m.group(1)):

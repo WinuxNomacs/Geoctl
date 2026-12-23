@@ -97,7 +97,9 @@ class App:
         return Completed(cmd, 0)
 
     def python(self, cmd: tuple[str, ...]) -> Completed:
-        return Completed(cmd, 0, f"BUSY {self.busy}\n") if self.db_up else Completed(cmd, 1, "", "no database")
+        # As on Windows: Django's banner, then the line, with CRLF line ends.
+        out = f"23 objects imported automatically (use -v 2 for details).\r\n\r\nBUSY {self.busy}\r\n"
+        return Completed(cmd, 0, out) if self.db_up else Completed(cmd, 1, "", "no database")
 
     def http(self, url: str, timeout: float, headers: dict[str, str] | None) -> tuple[int | None, str]:
         return (200, "") if self.running and self.web_answers and ":29800/" in url else (None, "refused")
@@ -138,6 +140,13 @@ async def test_status_finds_the_app_s_main_process_and_what_it_serves(app: App) 
         "4.1.0",
         "176",
     )
+
+
+async def test_what_is_processing_is_read_from_windows_output(app: App) -> None:
+    app.start_app()
+    assert (await app.backend().status())["processing"] == {"known": True, "reasons": []}
+    app.busy = 2
+    assert (await app.backend().status())["processing"]["reasons"] == ["2 task(s) queued or running in WebODM"]
 
 
 async def test_start_runs_the_desktop_app_and_waits_until_webodm_answers(app: App) -> None:

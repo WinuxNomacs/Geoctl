@@ -36,4 +36,6 @@ uv run geoctl --help
   `TRADEMARK.md`). The README says Geoctl is not officially associated with WebODM.
 - **A push publishes the source;** a pushed `v*` tag also runs the tests (`.github/workflows/tests.yml`, on Linux,
   Windows and macOS), which otherwise run only by hand. Never add a push, pull-request or schedule trigger. A tag will
-  publish to PyPI once the release workflow exists. Pushes and tags are the maintainer's.
+  publish to PyPI once the release workflow exists. Claude pushes `main` as needed, without asking (the maintainer's
+  permission, 2026-12-23), after checking `.github/workflows` for what the push would start; tags and force-pushes
+  only on the maintainer's request.

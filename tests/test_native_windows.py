@@ -4,7 +4,8 @@ from typing import Any
 
 import pytest
 
-from geoctl.backends.native_windows import NativeWindowsBackend, app_mode
+from geoctl import net
+from geoctl.backends.native_windows import RELEASES_API, NativeWindowsBackend, app_mode
 from geoctl.config import Install
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed
@@ -238,3 +239,136 @@ async def test_the_native_app_is_managed_only_from_windows(app: App) -> None:
         with pytest.raises(Refused, match="Geoctl run on Windows"):
             await action()
     assert app.r.calls == []
+
+
+# --- check, upgrade, rollback -------------------------------------------------------------------------------------
+
+SETUP = b"MZ fake installer"
+
+
+class Releases:
+    """GitHub's releases API and downloads, and the installer's effect when it runs."""
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+        self.latest = "4.1.2"
+        self.digest = net.sha256(SETUP)
+        self.fetched: list[str] = []
+        self.exit_code = 0
+        self.touches_db = False
+        self.starts_app = False
+        self.installed: list[str] = []
+        app.r.on("(admin)", answer=self.run_setup)
+
+    def fetch(self, url: str, timeout: float) -> bytes:
+        self.fetched.append(url)
+        if url.startswith(RELEASES_API):
+            version = self.latest if url.endswith("/latest") else url.rsplit("/v", 1)[1]
+            asset = {
+                "name": "WebODM_Setup.exe",
+                "digest": "sha256:" + self.digest,
+                "browser_download_url": f"https://github.com/WebODM/WebODM/releases/download/v{version}/WebODM_Setup.exe",
+            }
+            return json.dumps({"tag_name": f"v{version}", "assets": [asset]}).encode()
+        if url.endswith("/WebODM_Setup.exe"):
+            return SETUP
+        raise GeoctlError("download", url)
+
+    def run_setup(self, cmd: tuple[str, ...]) -> Completed:
+        assert not self.app.running and "/VERYSILENT" in cmd[2] and "/LOG=" in cmd[2]
+        version = Path(cmd[1]).stem.removeprefix("WebODM_Setup-")
+        self.installed.append(version)
+        if self.exit_code:
+            return Completed(cmd, self.exit_code)
+        (self.app.app / "apps/WebODM/package.json").write_text(json.dumps({"version": version}))
+        if self.touches_db:
+            (self.app.app / "data/db/PG_VERSION").write_text("9.6\n")
+        if self.starts_app:
+            self.app.start_app()
+        return Completed(cmd, 0)
+
+
+@pytest.fixture
+def rel(app: App) -> Releases:
+    (app.app / "data/db/PG_VERSION").write_text("18\n")
+    (app.app / "data/db/base").mkdir()
+    (app.app / "data/db/base/1").write_text("rows")
+    return Releases(app)
+
+
+def backend_with(app: App, rel: Releases) -> NativeWindowsBackend:
+    b = app.backend()
+    b.fetch = rel.fetch
+    return b
+
+
+async def test_check_compares_the_installed_version_with_the_latest_release(app: App, rel: Releases) -> None:
+    c = await backend_with(app, rel).check()
+    assert c["webodm"] == {"status": "update", "version": "4.1.0", "latest": "4.1.2"} and c["updates"] == 1
+    rel.latest = "4.1.0"
+    assert (await backend_with(app, rel).check())["webodm"]["status"] == "up_to_date"
+
+
+async def test_an_upgrade_backs_up_copies_the_stopped_database_installs_and_starts(app: App, rel: Releases) -> None:
+    app.start_app()
+    r = await backend_with(app, rel).upgrade()
+    assert (r["from"], r["to"], r["changed"]) == ("4.1.0", "4.1.2", True)
+    assert Path(r["backup"]).exists() and (Path(r["db_copy"]) / "PG_VERSION").read_text() == "18\n"
+    assert rel.installed == ["4.1.2"] and app.running
+    calls = app.r.calls
+    kill = next(i for i, c in enumerate(calls) if c[0] == "taskkill.exe")
+    setup = next(i for i, c in enumerate(calls) if c[0] == "(admin)")
+    dump = next(i for i, c in enumerate(calls) if c[0].endswith("pg_dump.exe"))
+    assert dump < kill < setup
+
+
+async def test_an_installer_that_changes_the_database_folder_gets_the_copy_put_back(app: App, rel: Releases) -> None:
+    app.start_app()
+    rel.touches_db = True
+    b = backend_with(app, rel)
+    await b.upgrade()
+    assert (app.app / "data/db/PG_VERSION").read_text() == "18\n"
+    assert any("changed the database folder" in w for w in b.warnings)
+
+
+async def test_an_installer_that_starts_the_app_itself_is_not_started_twice(app: App, rel: Releases) -> None:
+    app.start_app()
+    rel.starts_app = True
+    await backend_with(app, rel).upgrade()
+    assert sum(1 for c in app.r.calls if c[0] == "(spawn)") == 0
+
+
+async def test_a_download_that_does_not_match_the_release_s_digest_changes_nothing(app: App, rel: Releases) -> None:
+    app.start_app()
+    rel.digest = "0" * 64
+    with pytest.raises(GeoctlError, match="SHA-256"):
+        await backend_with(app, rel).upgrade()
+    assert app.running and rel.installed == [] and not app.r.ran("taskkill.exe")
+
+
+async def test_a_failed_installer_says_where_its_log_and_the_copy_are(app: App, rel: Releases) -> None:
+    app.start_app()
+    rel.exit_code = 4
+    with pytest.raises(GeoctlError, match="exit code 4.*geoctl rollback"):
+        await backend_with(app, rel).upgrade()
+
+
+async def test_an_upgrade_is_refused_while_processing_and_needs_the_app_running(app: App, rel: Releases) -> None:
+    with pytest.raises(GeoctlError, match="not running"):
+        await backend_with(app, rel).upgrade()
+    app.start_app()
+    app.busy = 1
+    with pytest.raises(Refused, match="busy"):
+        await backend_with(app, rel).upgrade()
+    assert rel.fetched == []
+
+
+async def test_rollback_reinstalls_the_previous_release_and_puts_back_the_database(app: App, rel: Releases) -> None:
+    app.start_app()
+    b = backend_with(app, rel)
+    await b.upgrade()
+    (app.app / "data/db/base/1").write_text("migrated by 4.1.2")
+    r = await b.rollback()
+    assert rel.installed == ["4.1.2", "4.1.0"] and r["version"] == "4.1.0"
+    assert (app.app / "data/db/base/1").read_text() == "rows" and app.running
+    assert any(u.endswith("/tags/v4.1.0") for u in rel.fetched)

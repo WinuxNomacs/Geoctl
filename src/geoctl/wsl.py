@@ -195,7 +195,8 @@ class WslCompact:
             if running
             else "no install runs: no backup",
             f"trims the free space inside {plan.distro} and {DOCKER_DISTRO} (fstrim)",
-            (f"stops {', '.join(running)}, then " if running else "")
+            "stops "
+            + (f"{', '.join(running)}, then " if running else "")
             + "Docker Desktop (every stack on it stops) and WSL (wsl --shutdown)",
             *(f"compacts {d.what} disk {d.path} ({_gb(d.size)})" for d in disks),
         ]

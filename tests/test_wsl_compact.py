@@ -108,6 +108,9 @@ async def test_the_plan_names_the_disks_and_the_uac_prompt_and_changes_nothing(w
     steps = w.steps(await w.survey())
     assert any(UBUNTU_DISK in s for s in steps) and any(DOCKER_DISK in s for s in steps)
     assert any("UAC" in s for s in steps)
+    assert "stops production, then Docker Desktop (every stack on it stops) and WSL (wsl --shutdown)" in steps
+    win.running["production"] = False
+    assert "stops Docker Desktop (every stack on it stops) and WSL (wsl --shutdown)" in w.steps(await w.survey())
     changing = ("stop", "--shutdown", "--compact", "backup", "fstrim", "(admin)")
     assert not [c for c in win.r.calls if any(word in c for word in changing)]
 

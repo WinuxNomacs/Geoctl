@@ -8,7 +8,8 @@ It works with WebODM. Geoctl is not officially associated with WebODM or its pro
 **Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
 starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
 Windows shows its status and health, starts and stops it, backs up and restores its database, installs plugins, and
-upgrades it to WebODM's latest release (and rolls it back).
+upgrades it to WebODM's latest release (and rolls it back). For WebODM's native macOS app, Geoctl finds it, manages it and
+shows its status and health; the rest is being built.
 
 ## Install
 
@@ -95,6 +96,18 @@ The app's credentials are read from its `data\.creds.json` and passed to its too
 prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier
 installer lists the database files as its own, and its uninstaller deletes them.
 
+## WebODM's native macOS app
+
+Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple Silicon and macOS 14 or later. So far:
+
+- `discover`, `adopt`: the app in `/Applications` or `~/Applications`, whatever it was renamed to. Its data is always in
+  `~/Library/Application Support/WebODM/data`, and its logs in `~/Library/Logs/WebODM`.
+- `status`: whether it runs, in which mode and on which port, its version, what it is processing.
+- `doctor`: read-only: the same checks as on Windows, the app's signature (whole, and its developer's), and whether Time
+  Machine is set up, since Geoctl's backups hold the database and not the photos and results.
+
+`install`, `start`, `stop`, `upgrade` and `rollback` are not built yet: Geoctl says so and changes nothing.
+
 ## What `discover` finds
 
 - **Docker installs**, from the labels Docker Compose puts on each container. It finds them however they were started
@@ -103,6 +116,7 @@ installer lists the database files as its own, and its uninstaller deletes them.
 - **SplatMe's splat node**, and which WebODM stack it serves (the Docker network it joined).
 - **WebODM's native Windows install**, from its entry in the Windows registry. This works on Windows, and from WSL
   through its Windows interop.
+- **WebODM's native macOS app**, from the bundle identifier of the apps in the Applications folders.
 
 Run on Windows, Geoctl also lists the Docker stacks started inside WSL (Windows' `docker` reaches the same engine), but
 it does not manage them: their folders are Linux paths it cannot open. Run Geoctl inside that WSL distro for those.

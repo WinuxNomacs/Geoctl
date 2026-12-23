@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from geoctl.config import Config, Install, default_data_dir
@@ -29,6 +30,12 @@ def pick(found: list[Found], wanted: str) -> Found:
     if len(matches) > 1:
         raise GeoctlError("ambiguous", f"{wanted!r} names several installs: give the folder instead")
     return matches[0]
+
+
+def default_name(found: Found) -> str:
+    """The name to manage it as when none is given: the Compose project, or the folder's or app's own name."""
+    last = re.split(r"[\\/]", found.id)[-1]
+    return last.removesuffix(".app").replace(" ", "-").lower()
 
 
 def splatnode_for(found: list[Found], stack: Found) -> Found | None:
@@ -66,6 +73,16 @@ def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str
             webodm_dir=stack.location,
             media_dir=data_dir + "\\media",
             db_dir=data_dir + "\\db",
+            port=NATIVE_PORT,
+        )
+    elif stack.kind == "macos-native":  # its data is always in the user's Library: the app has no setting for it
+        app_data = Path.home() / "Library" / "Application Support" / "WebODM" / "data"
+        install = Install(
+            name=name,
+            kind="macos-native",
+            webodm_dir=stack.location,
+            media_dir=str(app_data / "media"),
+            db_dir=str(app_data / "db"),
             port=NATIVE_PORT,
         )
     else:

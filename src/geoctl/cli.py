@@ -14,9 +14,13 @@ from typing import Any, TextIO
 from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, wsl
 from geoctl.backends import docker_backup, docker_install, docker_upgrade
 from geoctl.backends.docker import DockerBackend
+from geoctl.backends.native import NativeBackend
+from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
 from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
 from geoctl.runner import Runner
+
+NATIVE_BACKENDS: dict[str, type[NativeBackend]] = {b.KIND: b for b in (NativeWindowsBackend, NativeMacBackend)}
 
 
 @dataclass
@@ -33,16 +37,15 @@ class Context:
     def install(self) -> config.Install:
         return self.load_config().get(getattr(self.args, "install", None))
 
-    def native(self) -> NativeWindowsBackend | None:
-        """The native Windows backend when the install is one, for the commands it has; None for a Docker install."""
+    def native(self) -> NativeBackend | None:
+        """The backend of WebODM's native app when the install is one; None for a Docker install."""
         install = self.install()
-        if install.kind != "windows-native":
+        cls = NATIVE_BACKENDS.get(install.kind)
+        if cls is None:
             return None
         if self.as_json:
-            return NativeWindowsBackend(install, self.runner)
-        return NativeWindowsBackend(
-            install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w)
-        )
+            return cls(install, self.runner)
+        return cls(install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w))
 
     def backend(self, install: config.Install | None = None) -> DockerBackend:
         install = install or self.install()
@@ -118,7 +121,7 @@ async def cmd_adopt(ctx: Context) -> Result:
     already = adopt.managed_name(cfg, stack)
     if already:
         raise GeoctlError("already_managed", f"{stack.id} is already managed as {already}")
-    name = ctx.args.name or stack.id.replace(" ", "-").rsplit("\\", 1)[-1].lower()
+    name = ctx.args.name or adopt.default_name(stack)
     if name in cfg.installs:
         raise GeoctlError("name_taken", f"an install named {name} exists already: choose another with --name")
     install = adopt.install_from(
@@ -271,7 +274,7 @@ async def cmd_wsl_compact(ctx: Context) -> Result:
     return Result(data=r, lines=lines, warnings=w.warnings if ctx.as_json else [])
 
 
-async def _native_lifecycle(ctx: Context, n: NativeWindowsBackend, action: str) -> Result:
+async def _native_lifecycle(ctx: Context, n: NativeBackend, action: str) -> Result:
     if action == "down":
         raise GeoctlError("usage", "the native app has no containers to remove: geoctl stop stops it")
     if getattr(ctx.args, "mode", None):
@@ -434,7 +437,7 @@ async def cmd_rollback(ctx: Context) -> Result:
 
 async def cmd_plugin_install(ctx: Context) -> Result:
     native = ctx.native()
-    b: DockerBackend | NativeWindowsBackend
+    b: DockerBackend | NativeBackend
     if native is not None:
         b = native
         r = await native.plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)

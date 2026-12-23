@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from geoctl.backends.native import DUMP_GLOB, NativeBackend
+from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
 from geoctl.doctor import LOW_DISK_SHARE, OLD_BACKUP_DAYS, Finding, _size
 
@@ -43,6 +44,9 @@ class NativeDoctor:
         if isinstance(self.b, NativeWindowsBackend):
             self.check_uninstaller()
             self.check_old_db_copy()
+        if isinstance(self.b, NativeMacBackend):
+            await self.check_signature(self.b)
+            await self.check_time_machine()
         return self.findings
 
     async def check_state(self) -> None:
@@ -107,6 +111,25 @@ class NativeDoctor:
         if missing:
             self.add(
                 "backups", "warning", f"not kept with the backups: {', '.join(missing)}", "geoctl backup copies them"
+            )
+
+    async def check_signature(self, b: NativeMacBackend) -> None:
+        wrong = await b.signature()
+        if wrong:
+            self.add("signature", "problem", f"the app's signature does not verify: {wrong}", "install the app again")
+        else:
+            self.add("signature", "ok", "the app is whole and signed by its developer")
+
+    async def check_time_machine(self) -> None:
+        """Geoctl's backups hold the database only: photos and results have no copy unless the Mac itself has one."""
+        done = await self.b.runner.run(["/usr/bin/tmutil", "destinationinfo"], timeout=30)
+        if "No destinations configured" in done.stdout + done.stderr:
+            self.add(
+                "time-machine",
+                "info",
+                "Time Machine is not set up: geoctl backup copies the database only, not the photos and results"
+                f" ({self.b.data / 'media'})",
+                "System Settings > General > Time Machine, unless another backup covers them",
             )
 
     def check_uninstaller(self) -> None:

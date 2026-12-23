@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,3 +83,69 @@ class Runner:
             (out or b"").decode(errors="replace"),
             err.decode(errors="replace"),
         )
+
+    async def run_as_admin(self, program: str, parameters: str, *, timeout: float | None = None) -> Completed:
+        """Windows only: runs a program as administrator through one UAC prompt (say first that it is coming), and
+        waits for it. Only its exit code comes back. `parameters` is the command line after the program, as Windows
+        passes it on (quoted by the caller: cmd.exe and other programs parse it their own way)."""
+        return await asyncio.to_thread(_run_as_admin, program, parameters, timeout)
+
+
+SW_HIDE = 0
+SEE_MASK_NOCLOSEPROCESS = 0x40
+SEE_MASK_NOASYNC = 0x100
+ERROR_CANCELLED = 1223  # the person said no at the administrator prompt
+WAIT_TIMEOUT = 0x102
+
+
+def _run_as_admin(program: str, parameters: str, timeout: float | None) -> Completed:
+    """Windows only: one UAC prompt, then the program runs elevated and hidden; this waits for it and reads its exit
+    code. An elevated program cannot write to this process's pipes, so its output is not captured."""
+    cmd = (program, parameters)
+    if sys.platform != "win32":
+        return Completed(cmd, 1, "", "administrator rights are asked for on Windows only")
+    import ctypes
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = (
+            ("cbSize", wintypes.DWORD),
+            ("fMask", wintypes.ULONG),
+            ("hwnd", wintypes.HWND),
+            ("lpVerb", wintypes.LPCWSTR),
+            ("lpFile", wintypes.LPCWSTR),
+            ("lpParameters", wintypes.LPCWSTR),
+            ("lpDirectory", wintypes.LPCWSTR),
+            ("nShow", ctypes.c_int),
+            ("hInstApp", wintypes.HINSTANCE),
+            ("lpIDList", ctypes.c_void_p),
+            ("lpClass", wintypes.LPCWSTR),
+            ("hkeyClass", wintypes.HKEY),
+            ("dwHotKey", wintypes.DWORD),
+            ("hIconOrMonitor", wintypes.HANDLE),
+            ("hProcess", wintypes.HANDLE),
+        )
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    info = ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
+    info.lpVerb = "runas"
+    info.lpFile = program
+    info.lpParameters = parameters
+    info.nShow = SW_HIDE
+    if not shell32.ShellExecuteExW(ctypes.byref(info)):
+        error = ctypes.get_last_error()
+        if error == ERROR_CANCELLED:
+            return Completed(cmd, ERROR_CANCELLED, "", "the administrator prompt was declined")
+        return Completed(cmd, 1, "", f"could not start it as administrator (Windows error {error})")
+    try:
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        if kernel32.WaitForSingleObject(info.hProcess, ms) == WAIT_TIMEOUT:
+            return Completed(cmd, -1, "", "still running", timed_out=True)
+        code = wintypes.DWORD()
+        kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+        return Completed(cmd, int(code.value))
+    finally:
+        kernel32.CloseHandle(info.hProcess)

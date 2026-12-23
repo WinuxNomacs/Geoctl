@@ -5,8 +5,9 @@ with installs it did not make: it finds what is already on a machine, checks its
 
 It works with WebODM. Geoctl is not officially associated with WebODM or its products.
 
-**Status: early development.** For Docker installs Geoctl finds, records, reports on, starts, stops, backs up, restores
-and upgrades them; installing a new one comes next. The native Windows install is found and recorded, not yet managed.
+**Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
+starts, stops, backs up, restores, upgrades and rolls back existing ones. The native Windows install is found and
+recorded, not yet managed.
 
 ## Install
 
@@ -39,11 +40,13 @@ uv tool install geoctl-cli
 | `geoctl backup` | Dumps the database (`pg_dump`, checked with `pg_restore --list`) into the install's backup folder, owner-only, with a copy of WebODM's `.secret_key`; keeps the newest `backup_keep` (5). WebODM must run |
 | `geoctl restore <dump> [--force]` | Replaces the database with a dump: stops the server and worker, restores, starts them. Refused while something is processing |
 | `geoctl check` | What is newer: WebODM's commits on `master`, its images, the installed plugins (in WebODM's plugin index, and whether this WebODM can run them), the splat node's image |
-| `geoctl upgrade [--force]` | Backs up, then upgrades WebODM (`git pull` and new images, as upstream's `webodm.sh update`), then its plugins, then the splat node; a new version that does not start is rolled back. Refused while something is processing, and when WebODM's database image changes (a Postgres upgrade needs its own plan) |
-| `geoctl rollback [--force]` | Goes back to before the last upgrade: the commit, the images and the database dump |
+| `geoctl upgrade [--force]` | Backs up, then upgrades WebODM (`git pull` and new images, as upstream's `webodm.sh update`), then its plugins (each copied first, next to the dump), then the splat node; a new version that does not start is rolled back. Refused while something is processing, and when WebODM's database image changes (a Postgres upgrade needs its own plan) |
+| `geoctl rollback [--force]` | Goes back to before the last upgrade: the commit, the images, the database dump (restored with only the database running, before the old code starts) and the plugins the upgrade changed |
 | `geoctl plugin install <id or zip> [--sha256 H]` | Installs or updates a plugin from WebODM's plugin index or a release zip, as WebODM's Install Plugins page does, after a backup; then restarts once (a new plugin's pages answer only after a restart) |
 | `geoctl splatnode install\|upgrade\|status\|connect\|uninstall [options]` | Runs SplatMe's own `splatnode.sh`, from the release of the installed SplatMe, for this install. It needs bash (on Windows: Git Bash or WSL). The node's token is masked in what it prints |
-| `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing |
+| `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing. A finding with a safe remedy names its fix id |
+| `geoctl fix <id> [--yes] [--force]` | The remedy for a doctor finding: without `--yes` it says what it would change and changes nothing; with `--yes` it applies it, then asks doctor again. `start`, `backup`, `readopt` (the settings take the containers' folders and port; the old file is kept as `.bak`), `splatnode-start`, `splatnode-connect`, `gpu-restart` (a restart after a CPU fallback). Refused while something is processing when the remedy would interrupt it, unless `--force` |
+| `geoctl wsl compact [--yes] [--force] [--distro D] [--geoctl CMD] [--cd DIR]` | Windows only: gives Windows back the space WSL2's virtual disks keep. Backs up the running installs and stops them (through the Geoctl inside the distro, run as `--geoctl` says, `geoctl` by default), trims the free space, stops Docker Desktop and WSL, compacts the distro's disk (`wsl --manage <distro> --compact`, WSL 3.0 or later) and Docker Desktop's data disk (`diskpart`, through one administrator prompt), then starts Docker Desktop and those installs again. Other stacks on Docker stay stopped. Without `--yes` it only says what it would do; refused while something is processing |
 | `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
 | `geoctl config path` | Prints where the settings file is |
 
@@ -70,6 +73,10 @@ worker limits, IPv6) are refused rather than dropped.
 - **SplatMe's splat node**, and which WebODM stack it serves (the Docker network it joined).
 - **WebODM's native Windows install**, from its entry in the Windows registry. This works on Windows, and from WSL
   through its Windows interop.
+
+Run on Windows, Geoctl also lists the Docker stacks started inside WSL (Windows' `docker` reaches the same engine), but
+it does not manage them: their folders are Linux paths it cannot open. Run Geoctl inside that WSL distro for those.
+Docker installs whose folder is on a Windows drive are managed from Windows.
 
 ## Settings
 

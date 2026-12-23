@@ -8,6 +8,9 @@ running) and then reads `runner.calls` and the engine's containers to see what G
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -59,6 +62,11 @@ class Engine:
     pg_dump_fails: bool = False
     pg_restore_fails: bool = False
     restored: list[bytes] = field(default_factory=list)
+    # The stack's running services at each restore of a dump (a rollback restores with only db up).
+    running_at_restore: list[list[str]] = field(default_factory=list)
+    # The stack's running services at each one-off `compose run` (a rollback puts plugins back with WebODM stopped).
+    running_at_run: list[list[str]] = field(default_factory=list)
+    run_fails: bool = False
     containers: list[dict[str, Any]] = field(default_factory=list)
     gpu_starts: int = 0
     runner: FakeRunner = field(default_factory=FakeRunner)
@@ -121,9 +129,28 @@ class Engine:
             return Completed(cmd, 0, json.dumps({"runc": {}, **({"nvidia": {}} if self.nvidia_runtime else {})}))
         return Completed(cmd, 0, "29.0.0\n")
 
+    def running_services(self) -> list[str]:
+        return sorted(
+            c["Config"]["Labels"]["com.docker.compose.service"] for c in self.stack() if c["State"]["Running"]
+        )
+
     def compose(self, cmd: tuple[str, ...]) -> Completed:
         mode = "gpu" if "docker-compose.nodeodx.gpu.nvidia.yml" in cmd else "cpu"
-        action = cmd[cmd.index(next(a for a in cmd if a in ("up", "stop", "down"))) :]
+        action = cmd[cmd.index(next(a for a in cmd if a in ("up", "stop", "down", "run"))) :]
+        if action[0] == "run":
+            return self.compose_run(cmd, action)
+        services = [a for a in action[1:] if not a.startswith("-")]
+        if action[0] == "up" and services:  # only these services, the rest left as they are
+            fresh = samples.stock_stack(workdir=str(self.webodm_dir), gpu=mode == "gpu")
+            have = {c["Config"]["Labels"]["com.docker.compose.service"] for c in self.stack()}
+            for c in fresh:
+                service = c["Config"]["Labels"]["com.docker.compose.service"]
+                if service in services and service not in have:
+                    self.containers.append(c)
+            for c in self.stack():
+                if c["Config"]["Labels"]["com.docker.compose.service"] in services:
+                    self.set_state(c, True)
+            return Completed(cmd, 0)
         if action[0] == "up":
             if mode in self.up_fails:
                 return Completed(cmd, 1, "", "Error response from daemon: could not select device driver")
@@ -139,9 +166,34 @@ class Engine:
             self.containers[:] = [c for c in self.containers if c not in self.stack()]
         return Completed(cmd, 0)
 
+    def compose_run(self, cmd: tuple[str, ...], action: tuple[str, ...]) -> Completed:
+        """A one-off webapp container running a Python script: run here for real against the media folder, with the
+        mounted host folder and the in-container paths mapped to this test's folders."""
+        self.running_at_run.append(self.running_services())
+        if self.run_fails:
+            return Completed(cmd, 1, "", "Error: no such service")
+        volume = action[action.index("-v") + 1]
+        host, inside = volume.rsplit(":", 2)[0], volume.rsplit(":", 2)[1]
+        script_args = action[action.index("-c") + 1 :]
+        code, argv = script_args[0], [a.replace(inside, host) for a in script_args[1:]]
+        argv = [a.replace("/webodm/app/media", str(self.root / "media")) for a in argv]
+        out = subprocess.run(  # noqa: S603 (the test's own interpreter, on the test's folders)
+            [sys.executable, "-c", code, *argv], capture_output=True, text=True, check=False
+        )
+        return Completed(cmd, out.returncode, out.stdout, out.stderr)
+
     def exec(self, cmd: tuple[str, ...]) -> Completed:
         args = [a for a in cmd[2:] if a != "-i"]
         program = args[1]
+        if program == "pg_isready":
+            db = next((c for c in self.stack() if c["Id"] == args[0]), None)
+            return Completed(cmd, 0 if db and db["State"]["Running"] else 2)
+        if program == "tar":  # tar -C <plugins> -cf - <id>, into the file Geoctl gave for stdout
+            out = self.runner.files[-1][1]
+            assert out is not None and args[3] == "/webodm/app/media/plugins"
+            with tarfile.open(out, "w") as t:
+                t.add(self.root / "media" / "plugins" / args[-1], arcname=args[-1])
+            return Completed(cmd, 0)
         if program == "psql":
             return Completed(cmd, 0, f"{self.db_bytes}\n" if "-tAc" in cmd else "")
         if program == "pg_dump":
@@ -159,6 +211,7 @@ class Engine:
                 if self.pg_restore_fails:
                     return Completed(cmd, 1, "", "pg_restore: error: could not execute query")
                 self.restored.append(data)
+                self.running_at_restore.append(self.running_services())
             return Completed(cmd, 0)
         if program == "nvidia-smi":
             works = self.gpu_in_node[min(self.gpu_starts, len(self.gpu_in_node)) - 1] if self.gpu_starts else True

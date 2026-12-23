@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -226,6 +227,26 @@ async def native_windows(runner: Runner, timeout: float = 20) -> list[Found]:
     return found
 
 
-async def discover(runner: Runner, timeout: float = 20) -> tuple[list[Found], list[str]]:
+# The platform Geoctl runs on; tests set it, as the stacks they describe have Linux folders.
+HOST_PLATFORM = sys.platform
+
+
+def wsl_hosted(location: str, platform: str | None = None) -> bool:
+    """Seen from Windows, a stack whose Compose folder is a Linux path was started inside WSL: Windows' docker reaches
+    the same engine, but Geoctl on Windows cannot open that folder. It is managed by the Geoctl inside that distro."""
+    return (platform or HOST_PLATFORM) == "win32" and location.startswith("/")
+
+
+WSL_NOTE = (
+    "it runs inside WSL ({location} is a Linux path): manage it with Geoctl inside that WSL distro "
+    "(wsl -d <distro>, then geoctl ...); Geoctl on Windows manages native Windows installs"
+)
+
+
+async def discover(runner: Runner, timeout: float = 20, platform: str | None = None) -> tuple[list[Found], list[str]]:
     stacks, warnings = await docker_stacks(runner, timeout)
+    for f in stacks:
+        if wsl_hosted(f.location, platform):
+            f.details["wsl"] = True
+            f.notes.append(WSL_NOTE.format(location=f.location))
     return stacks + await native_windows(runner, timeout), warnings

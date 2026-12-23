@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl.config import Install
+from geoctl.discover import WSL_NOTE, wsl_hosted
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
 
@@ -304,6 +305,7 @@ class DockerBackend:
         return line if line.startswith(("gpu", "cpu")) else ""
 
     async def status(self) -> dict[str, Any]:
+        self.require_local()
         s: dict[str, Any] = {
             "install": self.install.name,
             "project": self.project,
@@ -348,6 +350,7 @@ class DockerBackend:
         return s
 
     async def logs(self, service: str, tail: int = 200, since: str = "") -> str:
+        self.require_local()
         if service not in SERVICES:
             raise GeoctlError("usage", f"unknown service {service!r} (one of: {', '.join(SERVICES)})")
         c = (await self.containers()).get(service)
@@ -439,7 +442,17 @@ class DockerBackend:
                 "it is done, or use --force",
             )
 
+    def require_local(self) -> None:
+        """A Docker install inside WSL is managed by the Geoctl in that distro, not by one run on Windows."""
+        if wsl_hosted(self.install.webodm_dir, self.platform):
+            raise Refused(
+                "wsl_install",
+                f"install {self.install.name} is not managed from Windows: "
+                + WSL_NOTE.format(location=self.install.webodm_dir),
+            )
+
     def require_checkout(self) -> None:
+        self.require_local()
         if not (Path(self.install.webodm_dir) / "webodm.sh").exists():
             raise GeoctlError("not_installed", f"no WebODM checkout at {self.install.webodm_dir}: run geoctl install")
 
@@ -521,6 +534,22 @@ class DockerBackend:
                 return False, f"nvidia-smi does not work inside {NODE}", ""
             return True, "", name
         return True, "", ""
+
+    async def start_db(self, mode: str) -> dict[str, Any]:
+        """Only the database, for work on it before the server and workers run (a rollback's restore)."""
+        if not (await self.compose(mode, "up", "-d", "db", timeout=COMPOSE_UP_TIMEOUT)).ok:
+            raise GeoctlError("compose", "docker compose up db failed")
+
+        async def accepts() -> bool:
+            db = (await self.containers()).get("db")
+            return db is not None and (await self.docker("exec", db["Id"], "pg_isready", "-U", "postgres")).ok
+
+        if not await self.wait_for(self.install.node_timeout, accepts):
+            raise GeoctlError(
+                "db_not_ready", f"the database did not accept connections within {self.install.node_timeout}s"
+            )
+        db: dict[str, Any] = (await self.containers())["db"]
+        return db
 
     async def start(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
         self.require_checkout()

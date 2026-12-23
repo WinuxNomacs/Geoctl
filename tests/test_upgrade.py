@@ -378,6 +378,69 @@ async def test_rollback_puts_back_the_commit_the_images_and_the_dump(world: tupl
     assert w.e.runner.ran("docker", "tag", old_id, "webodm/webodm_webapp")
 
 
+async def test_rollback_restores_the_dump_with_only_the_database_running_then_starts_the_rest(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    await w.upgrader(b).upgrade()
+    await w.upgrader(b).rollback()
+    assert w.e.running_at_restore[-1] == ["db"]
+    assert w.e.running_services() == ["broker", "db", "node-odx-1", "webapp", "worker"]
+
+
+def manifest_version(w: World, plugin: str) -> str:
+    return str(json.loads((w.e.root / "media" / "plugins" / plugin / "manifest.json").read_text())["version"])
+
+
+async def test_an_upgrade_copies_each_plugin_it_changes_and_rollback_puts_it_back_before_webodm_starts(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index["plugins"].pop()  # type: ignore[index]
+    r = await w.upgrader(b).upgrade()
+    snapshot = Path(r["backup"]).with_suffix(".plugins")
+    assert sorted(p.name for p in snapshot.iterdir()) == ["splatme.tar"]
+    (w.e.root / "media" / "plugins" / "splatme" / "manifest.json").write_text(json.dumps({"version": "0.7.0"}))
+    rolled = await w.upgrader(b).rollback()
+    assert manifest_version(w, "splatme") == "0.6.0" and rolled["plugins"] == ["splatme"]
+    assert w.e.running_at_run == [["db"]]
+    assert manifest_version(w, "tweakui") == "1.3.0"
+
+
+async def test_a_plugin_that_cannot_be_copied_first_is_not_upgraded(world: tuple[World, docker.DockerBackend]) -> None:
+    w, b = world
+    w.index["plugins"].pop()  # type: ignore[index]
+    w.e.runner.on("docker", "exec", "webapp-id", "tar", returncode=1, stderr="tar: no space left")
+    r = await w.upgrader(b).upgrade()
+    assert r["plugins"] == [] and w.plugin_runs == []
+    assert any("could not copy it first" in x for x in b.warnings)
+
+
+async def test_a_rollback_whose_plugins_cannot_be_put_back_warns_and_still_starts(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index["plugins"].pop()  # type: ignore[index]
+    await w.upgrader(b).upgrade()
+    w.e.run_fails = True
+    r = await w.upgrader(b).rollback()
+    assert r["plugins"] == [] and any("putting back the plugins failed" in x for x in b.warnings)
+    assert "webapp" in w.e.running_services()
+
+
+async def test_a_rollback_whose_dump_does_not_restore_leaves_only_the_database_running(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    await w.upgrader(b).upgrade()
+    w.e.pg_restore_fails = True
+    with pytest.raises(GeoctlError, match="only the database runs"):
+        await w.upgrader(b).rollback()
+    assert w.head == OLD and w.e.running_services() == ["db"]
+
+
 # --- plugins ------------------------------------------------------------------------------------------------------
 
 

@@ -39,6 +39,7 @@ DB_NAME = "webodm_dev"
 DB_USER = "postgres"
 DUMP_GLOB = "webodm-*.dump"
 DUMP_TIMEOUT = 3600
+INSTALL_TIMEOUT = 3600
 RELEASES_API = "https://api.github.com/repos/WebODM/WebODM/releases"
 
 
@@ -446,6 +447,28 @@ class NativeBackend:
         newer = version_gt(latest["version"], have)
         webodm = {"status": "update" if newer else "up_to_date", "version": have, "latest": latest["version"]}
         return {"webodm": webodm, "updates": int(newer), "unknown": 0}
+
+    def installers_dir(self) -> Path:
+        return self.backup_dir() / "installers"
+
+    async def download_installer(self, release: dict[str, str]) -> Path:
+        """The release's download checked by its SHA-256, kept beside the backups (the last two versions)."""
+        folder = self.installers_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        stem, ext = Path(self.ASSET).stem, Path(self.ASSET).suffix
+        path = folder / f"{stem}-{release['version']}{ext}"
+        if not path.exists() or net.sha256_file(path) != release["sha256"]:
+            self.say(f"downloading {release['url']}")
+            data = await net.fetch_async(release["url"], INSTALL_TIMEOUT, self.fetch)
+            if net.sha256(data) != release["sha256"]:
+                raise GeoctlError("checksum", f"the downloaded {self.ASSET} does not match the release's SHA-256")
+            part = path.with_suffix(".partial")
+            part.write_bytes(data)
+            part.replace(path)
+        for old in sorted(folder.glob(f"{stem}-*{ext}"), key=lambda p: p.stat().st_mtime)[:-2]:
+            if old != path:
+                old.unlink()
+        return path
 
     # --- plugins ----------------------------------------------------------------------------------------------------
 

@@ -10,6 +10,7 @@ from geoctl.config import Install
 from geoctl.doctor_native import NativeDoctor
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed
+from tests.engine import Clock
 from tests.fakes import FakeRunner
 
 SECRET = "django-secret-value"  # noqa: S105 (made up)
@@ -40,10 +41,17 @@ class MacApp:
         self.data = home / "Library/Application Support/WebODM/data"
         self.data.mkdir(parents=True)
         self.write_creds({"postgres": PASSWORD, "redis": "r", "nodeodm": "n", "secret": SECRET})
-        self.ps: list[str] = []
+        self.app = self.bundle / "Contents/Resources/app"
+        self.procs: dict[int, tuple[str, str]] = {}  # PID: its program, its arguments
         self.busy = 0
+        self.quits = True  # the app quits when asked
+        self.outlive: dict[int, str] = {}  # PIDs that outlive the app, and the signal that ends them ("" for none)
+        self.clock = Clock()
         self.r = FakeRunner()
-        self.r.on("/bin/ps", answer=lambda c: Completed(c, 0, "\n".join(["    1 /sbin/launchd", *self.ps]) + "\n"))
+        self.r.on("/bin/ps", answer=self.ps)
+        self.r.on("/bin/kill", answer=self.kill)
+        self.r.on("/usr/bin/env", answer=self.open)
+        self.r.on(str(self.app / "apps/pgsql18/bin/pg_ctl"), answer=self.pg_ctl)
         self.r.on(
             str(self.bundle / "Contents/Resources/app/apps/python314/bin/python"),
             answer=lambda c: Completed(c, 0, f"BUSY {self.busy}\n"),
@@ -57,18 +65,48 @@ class MacApp:
     def run_app(self, options: str = "") -> None:
         # The app's children first: NodeODX runs from the app's own program.
         node = f"{self.bundle}/Contents/Resources/app/apps/NodeODX/index.js --config /x/config.json --port 29301"
-        self.ps = [
-            f" 4240 {self.exe} {node}",
-            f" 4241 {self.exe} --type=gpu-process",
-            f" 4242 {self.exe} {options}".rstrip(),
+        self.procs = {
+            4240: (self.exe, node),
+            4241: (self.exe, "--type=gpu-process"),
+            4242: (self.exe, options),
+            4243: (str(self.app / "apps/pgsql18/bin/postgres"), "-D x"),
+        }
+        (self.data / "db").mkdir(exist_ok=True)
+        (self.data / "db/postmaster.pid").write_text("4243")
+
+    def ps(self, cmd: tuple[str, ...]) -> Completed:
+        lines = [
+            f"{pid:>5} {program} {'' if 'comm=' in cmd[-1] else args}" for pid, (program, args) in self.procs.items()
         ]
+        return Completed(cmd, 0, "\n".join(["    1 /sbin/launchd", *lines]) + "\n")
+
+    def open(self, cmd: tuple[str, ...]) -> Completed:
+        assert cmd == ("/usr/bin/env", "-u", "ELECTRON_RUN_AS_NODE", "/usr/bin/open", str(self.bundle))
+        self.run_app()
+        return Completed(cmd, 0)
+
+    def kill(self, cmd: tuple[str, ...]) -> Completed:
+        for pid in map(int, cmd[2:]):
+            if pid == 4242 and cmd[1] == "-TERM":
+                if self.quits:
+                    self.procs = {p: v for p, v in self.procs.items() if p in self.outlive}
+            elif self.outlive.get(pid, "-TERM") == cmd[1]:
+                self.procs.pop(pid, None)
+        return Completed(cmd, 0)
+
+    def pg_ctl(self, cmd: tuple[str, ...]) -> Completed:
+        self.procs.pop(4243, None)
+        (self.data / "db/postmaster.pid").unlink(missing_ok=True)
+        return Completed(cmd, 0)
 
     def http(self, url: str, timeout: float, headers: dict[str, str] | None) -> tuple[int | None, str]:
-        return (200, "") if self.ps and ":29800/" in url else (None, "refused")
+        return (200, "") if self.procs and ":29800/" in url else (None, "refused")
 
     def backend(self, platform: str = "darwin") -> NativeMacBackend:
         install = Install(name="mac", kind="macos-native", webodm_dir=str(self.bundle), port=29800)
-        return NativeMacBackend(install, self.r, http=self.http, platform=platform)
+        return NativeMacBackend(
+            install, self.r, http=self.http, platform=platform, sleep=self.clock.sleep, clock=self.clock
+        )
 
 
 @pytest.fixture
@@ -87,7 +125,7 @@ async def test_the_app_is_told_from_the_node_and_helpers_that_run_from_its_progr
 
 async def test_a_node_left_running_without_the_app_does_not_count_as_the_app(mac: MacApp) -> None:
     mac.run_app()
-    mac.ps = mac.ps[:1]
+    mac.procs = {4240: mac.procs[4240]}
     assert (await mac.backend().status())["running"] is False
 
 
@@ -170,6 +208,72 @@ async def test_doctor_says_the_photos_have_no_copy_without_time_machine(mac: Mac
 
 async def test_what_is_not_built_yet_says_so_and_stops_nothing(mac: MacApp) -> None:
     mac.run_app()
-    for call in (mac.backend().stop, mac.backend().upgrade, mac.backend().rollback):
+    for call in (mac.backend().upgrade, mac.backend().rollback):
         with pytest.raises(GeoctlError, match="yet"):
             await call()
+
+
+async def test_start_opens_the_app_as_macos_does_and_waits_until_webodm_answers(mac: MacApp) -> None:
+    r = await mac.backend().start()
+    assert (r["started"], r["pid"], r["url"]) == (True, 4242, "http://127.0.0.1:29800/")
+
+
+async def test_start_does_not_open_the_app_over_the_remains_of_an_earlier_run(mac: MacApp) -> None:
+    mac.run_app()
+    mac.procs = {4240: mac.procs[4240]}
+    with pytest.raises(GeoctlError, match="4240"):
+        await mac.backend().start()
+    assert not mac.r.ran("/usr/bin/env")
+
+
+async def test_stop_asks_the_app_to_quit_and_kills_nothing_when_it_does(mac: MacApp) -> None:
+    mac.run_app()
+    r = await mac.backend().stop()
+    assert r == {"stopped": True, "pid": 4242} and mac.procs == {}
+    assert [c for c in mac.r.calls if c[0] == "/bin/kill"] == [("/bin/kill", "-TERM", "4242")]
+
+
+async def test_stop_is_refused_while_a_task_is_processing(mac: MacApp) -> None:
+    mac.run_app()
+    mac.busy = 1
+    with pytest.raises(Refused, match="busy"):
+        await mac.backend().stop()
+    assert not mac.r.ran("/bin/kill")
+
+
+async def test_an_app_that_does_not_quit_has_its_database_stopped_cleanly_before_it_is_killed(mac: MacApp) -> None:
+    mac.run_app()
+    mac.quits = False
+    mac.outlive = {4242: "-KILL"}
+    assert (await mac.backend().stop())["stopped"] and mac.procs == {}
+    order = [c[1] if c[0] == "/bin/kill" else Path(c[0]).name for c in mac.r.calls if c[0] != "/bin/ps"]
+    assert order.index("pg_ctl") < order.index("-KILL")
+
+
+async def test_a_node_that_outlives_the_app_is_ended_too(mac: MacApp) -> None:
+    mac.run_app()
+    mac.outlive = {4240: "-KILL"}
+    await mac.backend().stop()
+    assert mac.procs == {} and mac.r.ran("/bin/kill", "-KILL", "4240")
+
+
+async def test_a_stop_that_leaves_a_process_running_is_an_error(mac: MacApp) -> None:
+    mac.run_app()
+    mac.outlive = {4240: "none"}
+    with pytest.raises(GeoctlError, match="still run"):
+        await mac.backend().stop()
+
+
+async def test_the_remains_of_an_earlier_run_are_ended_only_with_force(mac: MacApp) -> None:
+    mac.run_app()
+    mac.procs = {4240: mac.procs[4240]}
+    assert any("4240" in f.message for f in await NativeDoctor(mac.backend()).run())
+    with pytest.raises(Refused, match="--force"):
+        await mac.backend().stop()
+    assert mac.procs
+    assert (await mac.backend().stop(force=True))["stopped"] and mac.procs == {}
+
+
+async def test_another_program_s_processes_are_never_the_app_s(mac: MacApp) -> None:
+    mac.procs = {77: (f"{mac.bundle}-old/Contents/MacOS/WebODM", ""), 78: ("/usr/bin/vim", f"{mac.bundle}/x")}
+    assert await mac.backend().processes() == []

@@ -233,6 +233,8 @@ async def native_windows(runner: Runner, timeout: float = 20) -> list[Found]:
 # WebODM's macOS app: its bundle identifier, and its program inside the bundle.
 MACOS_BUNDLE_ID = "org.webodm.desktop"
 MACOS_EXE = "Contents/MacOS/WebODM"
+# Each process's program only (its arguments can be rewritten by the process, as Postgres does).
+MACOS_COMM = ("/bin/ps", "-axww", "-o", "pid=,comm=")
 MACOS_PS = ("/bin/ps", "-axww", "-o", "pid=,command=")
 
 

@@ -445,6 +445,8 @@ async def cmd_plugin_install(ctx: Context) -> Result:
         b = ctx.backend()
         r = await docker_upgrade.Upgrader(b).plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
     word = "updated" if r["upgraded"] else "installed"
+    if r["problem"]:
+        word += ", but WebODM cannot load it: it does not work"
     return Result(
         data=r,
         lines=[f"plugin {r['name']} {word} (backup first: {r['backup']})"],

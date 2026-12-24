@@ -148,7 +148,9 @@ class World:
         with zipfile.ZipFile(copied[2]) as z:
             name = z.namelist()[0].split("/")[0]
         upgraded = (self.e.root / "media" / "plugins" / name).exists()
-        return Completed(cmd, 0, "GEOCTL-PLUGIN-OK " + json.dumps({"name": name, "upgraded": upgraded}) + "\n")
+        return Completed(
+            cmd, 0, "GEOCTL-PLUGIN-OK " + json.dumps({"name": name, "upgraded": upgraded, "loaded": True}) + "\n"
+        )
 
     def compose(self, cmd: tuple[str, ...]) -> Completed:
         if "pull" in cmd:

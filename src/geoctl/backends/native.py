@@ -27,7 +27,7 @@ from typing import Any, ClassVar
 
 from geoctl import discover, net
 from geoctl.backends.docker import BUSY_PY, Busy, HttpGet, _http_get
-from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry
+from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry, plugin_result
 from geoctl.config import Install
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
@@ -491,12 +491,11 @@ class NativeBackend:
                 cwd=str(self.webodm),
                 env=env,
             )
-        m = re.search(r"^GEOCTL-PLUGIN-OK (\{.*\})\r?$", done.stdout, re.M)
-        if not m:
-            why = (done.stderr.strip().splitlines() or ["the install failed"])[-1]
-            raise GeoctlError("plugin_install", f"the plugin install failed: {why}")
-        info: dict[str, Any] = json.loads(m.group(1))
-        self.log_action(f"plugin {info['name']} result=ok upgraded={info['upgraded']}")
+        info = plugin_result(done)
+        if info["problem"]:
+            self.note(f"plugin {info['name']} is in place, but {info['problem']}")
+        result = "not-loaded" if info["problem"] else "ok"
+        self.log_action(f"plugin {info['name']} result={result} upgraded={info['upgraded']}")
         return info
 
     async def plugin_install(self, target: str, sha256: str = "", force: bool = False) -> dict[str, Any]:

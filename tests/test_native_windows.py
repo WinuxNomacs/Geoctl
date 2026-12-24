@@ -115,7 +115,7 @@ class App:
             z.extractall(self.app / "data/media/plugins")
             name = z.namelist()[0].split("/")[0]
         zp.unlink()
-        return Completed(cmd, 0, f'GEOCTL-PLUGIN-OK {{"name": "{name}", "upgraded": false}}\r\n')
+        return Completed(cmd, 0, f'GEOCTL-PLUGIN-OK {{"name": "{name}", "upgraded": false, "loaded": true}}\r\n')
 
     def http(self, url: str, timeout: float, headers: dict[str, str] | None) -> tuple[int | None, str]:
         if not (self.running and self.web_answers):

@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from geoctl import adopt, cli, config, discover
+from geoctl import adopt, cli, config, discover, net
+from geoctl.backends.docker_upgrade import PLUGIN_PY, plugin_result
 from geoctl.backends.native_macos import TEAM_ID, NativeMacBackend
 from geoctl.config import Install
 from geoctl.doctor_native import NativeDoctor
@@ -277,3 +278,30 @@ async def test_the_remains_of_an_earlier_run_are_ended_only_with_force(mac: MacA
 async def test_another_program_s_processes_are_never_the_app_s(mac: MacApp) -> None:
     mac.procs = {77: (f"{mac.bundle}-old/Contents/MacOS/WebODM", ""), 78: ("/usr/bin/vim", f"{mac.bundle}/x")}
     assert await mac.backend().processes() == []
+
+
+async def test_a_plugin_that_webodm_cannot_load_is_not_reported_as_working(mac: MacApp, tmp_path: Path) -> None:
+    zip_path = tmp_path / "mission_planner.zip"
+    zip_path.write_bytes(b"zip")
+    # What WebODM 4.1.2 on macOS answered for Mission Planner 2.2.0.
+    why = 'Could not find the GDAL library (tried "gdal", "GDAL"). Is GDAL installed?: None'
+    mac.r.on(
+        str(mac.app / "apps/python314/bin/python"),
+        stdout='GEOCTL-PLUGIN-OK {"name": "mission_planner", "upgraded": false, "loaded": false}\n',
+        stderr=f"WARNING Failed to instantiate plugin mission_planner: {why}\n",
+    )
+    b = mac.backend()
+    info = await b.install_plugin_zip(zip_path, net.sha256_file(zip_path))
+    assert not info["loaded"] and "GDAL" in info["problem"]
+    assert any("mission_planner" in w and "GDAL" in w for w in b.warnings)
+
+
+def test_a_plugin_that_loads_has_no_problem_whatever_others_log() -> None:
+    done = Completed(
+        (),
+        0,
+        'GEOCTL-PLUGIN-OK {"name": "tweakui", "upgraded": true, "loaded": true}\r\n',
+        "WARNING Failed to instantiate plugin mission_planner: x\n",
+    )
+    assert plugin_result(done)["problem"] == ""
+    compile(PLUGIN_PY, "PLUGIN_PY", "exec")

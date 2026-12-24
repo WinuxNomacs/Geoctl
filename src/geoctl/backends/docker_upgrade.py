@@ -59,6 +59,7 @@ for tar in sorted(n for n in os.listdir(src) if n.endswith(".tar")):
 PLUGIN_PY = """import hashlib, json, os, shutil, tempfile, zipfile
 from django.conf import settings
 from app.plugins.functions import valid_plugin, get_plugins_persistent_path, clear_plugins_cache, init_plugins
+from app.plugins.functions import get_plugins
 zp = os.environ["GEOCTL_PLUGIN_ZIP"]
 try:
     assert hashlib.sha256(open(zp, "rb").read()).hexdigest() == os.environ["GEOCTL_SHA256"], "checksum"
@@ -92,9 +93,24 @@ try:
         shutil.rmtree(ex, ignore_errors=True)
     clear_plugins_cache()
     init_plugins()
-    print("GEOCTL-PLUGIN-OK " + json.dumps({"name": name, "upgraded": old is not None}))
+    loaded = name in [p.get_name() for p in get_plugins()]
+    print("GEOCTL-PLUGIN-OK " + json.dumps({"name": name, "upgraded": old is not None, "loaded": loaded}))
 finally:
     os.remove(zp)"""
+
+
+def plugin_result(done: Completed) -> dict[str, Any]:
+    """What PLUGIN_PY did. WebODM only logs that it skips a plugin it cannot load, so `problem` says why it did."""
+    m = re.search(r"^GEOCTL-PLUGIN-OK (\{.*\})\r?$", done.stdout, re.M)
+    if not m:
+        why = (done.stderr.strip().splitlines() or ["the install failed"])[-1]
+        raise GeoctlError("plugin_install", f"the plugin install failed: {why}")
+    info: dict[str, Any] = json.loads(m.group(1))
+    info["problem"] = ""
+    if not info["loaded"]:
+        said = re.search(rf"Failed to instantiate plugin {re.escape(info['name'])}: (.+)", done.stderr)
+        info["problem"] = f"WebODM cannot load it: {said.group(1).strip() if said else 'see its log'}"
+    return info
 
 
 def _version_gt(a: str, b: str) -> bool:
@@ -544,12 +560,11 @@ class Upgrader:
             timeout=600,
             env=env,
         )
-        m = re.search(r"^GEOCTL-PLUGIN-OK (\{.*\})$", done.stdout, re.M)
-        if not m:
-            why = (done.stderr.strip().splitlines() or ["the install failed"])[-1]
-            raise GeoctlError("plugin_install", f"the plugin install failed: {why}")
-        info: dict[str, Any] = json.loads(m.group(1))
-        self.b.log_action(f"plugin {info['name']} result=ok upgraded={info['upgraded']}")
+        info = plugin_result(done)
+        if info["problem"]:
+            self.b.note(f"plugin {info['name']} is in place, but {info['problem']}")
+        result = "not-loaded" if info["problem"] else "ok"
+        self.b.log_action(f"plugin {info['name']} result={result} upgraded={info['upgraded']}")
         return info
 
     async def install_plugin_from(self, url: str, sha256: str, plugin_id: str = "") -> dict[str, Any]:

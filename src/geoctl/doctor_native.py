@@ -52,6 +52,11 @@ class NativeDoctor:
     async def check_state(self) -> None:
         s = await self.b.status()
         if not s["running"]:
+            if isinstance(self.b, NativeMacBackend) and (left := await self.b.processes()):
+                pids = ", ".join(map(str, left))
+                self.add(
+                    "state", "warning", f"processes of an earlier run are left (PIDs {pids})", "geoctl stop --force"
+                )
             self.add("state", "info", "WebODM is not running", "geoctl start")
             return
         if s["mode"] == "headless":

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, wsl
-from geoctl.backends import docker_backup, docker_install, docker_upgrade
+from geoctl.backends import docker_backup, docker_install, docker_upgrade, macos_install
 from geoctl.backends.docker import DockerBackend
 from geoctl.backends.native import NativeBackend
 from geoctl.backends.native_macos import NativeMacBackend
@@ -445,6 +445,8 @@ async def cmd_plugin_install(ctx: Context) -> Result:
         b = ctx.backend()
         r = await docker_upgrade.Upgrader(b).plugin_install(ctx.args.target, ctx.args.sha256 or "", ctx.args.force)
     word = "updated" if r["upgraded"] else "installed"
+    if r["problem"]:
+        word += ", but WebODM cannot load it: it does not work"
     return Result(
         data=r,
         lines=[f"plugin {r['name']} {word} (backup first: {r['backup']})"],
@@ -460,13 +462,26 @@ async def cmd_splatnode(ctx: Context) -> Result:
 async def cmd_install(ctx: Context) -> Result:
     cfg = ctx.load_config()
     a = ctx.args
+    if a.native:
+        if a.folder or a.data_dir or a.port:
+            raise GeoctlError("usage", "--native takes no folder, --data-dir or --port: the app has its own")
+        folder = Path(a.app_dir).expanduser() if a.app_dir else Path("/Applications")
+        n = await macos_install.install(
+            ctx.runner, cfg, a.name, folder=folder, say=None if ctx.as_json else ctx.progress
+        )
+        lines = [f"WebODM {n['version']} installed at {n['install']['webodm_dir']}, managed as {n['name']}."]
+        if n["existing_data"]:
+            lines.append(f"It will use the data already in {Path(n['install']['media_dir']).parent}.")
+        return Result(data=n, lines=[*lines, f"Next: geoctl start --install {n['name']}"])
+    if not a.folder or a.app_dir:
+        raise GeoctlError("usage", "a Docker install needs its folder; --app-dir goes with --native")
     r = await docker_install.install(
         ctx.runner,
         cfg,
         a.name,
         Path(a.folder),
         data_dir=Path(a.data_dir) if a.data_dir else None,
-        port=a.port,
+        port=a.port or 8000,
         say=None if ctx.as_json else ctx.progress,
     )
     word = "cloned into" if r["cloned"] else "found at"
@@ -530,11 +545,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--log-dir", help="where Geoctl logs what it does to it (default: Geoctl's data folder)")
     p.set_defaults(handler=cmd_adopt)
 
-    p = sub.add_parser("install", parents=[common], help="a new Docker install: clone WebODM, make its data folders")
-    p.add_argument("folder", help="where WebODM's code goes (an existing checkout is used as it is)")
+    p = sub.add_parser("install", parents=[common], help="a new install: Docker, or --native for WebODM's macOS app")
+    p.add_argument("folder", nargs="?", help="Docker: where WebODM's code goes (an existing checkout is used as it is)")
+    p.add_argument("--native", action="store_true", help="macOS: WebODM's own app, checked, instead of Docker")
+    p.add_argument("--app-dir", help="with --native: where the app goes (default: /Applications)")
     p.add_argument("--name", default="webodm", help="the name to manage it as (default: webodm)")
     p.add_argument("--data-dir", help="where its media, database, backups and logs go (default: <folder>-data)")
-    p.add_argument("--port", type=int, default=8000, help="the web port (default 8000)")
+    p.add_argument("--port", type=int, help="the web port (default 8000)")
     p.set_defaults(handler=cmd_install)
 
     p = sub.add_parser("status", parents=[common], help="what runs, what is processed, which versions (read-only)")
@@ -686,7 +703,7 @@ def main(
         result = asyncio.run(handler(ctx))
     except GeoctlError as e:
         emit_error(command, e, as_json, out, err)
-        return e.exit_code
+        return EXIT_USAGE if e.code == "usage" else e.exit_code
     result.command = command
     emit(result, as_json, out, err)
     return EXIT_OK

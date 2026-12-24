@@ -12,15 +12,13 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from geoctl import net
-from geoctl.backends.native import RELEASES_API, AppProcess, NativeBackend, app_mode
+from geoctl.backends.native import INSTALL_TIMEOUT, RELEASES_API, AppProcess, NativeBackend, app_mode
 from geoctl.output import GeoctlError, Refused
 
 __all__ = ["RELEASES_API", "NativeWindowsBackend", "app_mode"]
 
 EXE = "WebODM.exe"
 INSTALLER = "WebODM_Setup.exe"
-INSTALL_TIMEOUT = 3600
 RECORD = "last-upgrade.json"
 # Inno Setup's own options (jrsoftware.org/ishelp, topic_setupcmdline): no wizard, no message boxes, no restart, no
 # cancel, no opening prompt; its log to a file Geoctl names. Its exit code is 0 only when it ran to completion.
@@ -103,27 +101,6 @@ class NativeWindowsBackend(NativeBackend):
         return done.stderr.strip()
 
     # --- upgrade, rollback ------------------------------------------------------------------------------------------
-
-    def installers_dir(self) -> Path:
-        return self.backup_dir() / "installers"
-
-    async def download_installer(self, release: dict[str, str]) -> Path:
-        """The release's installer, kept beside the backups (the last two versions), checked by its SHA-256."""
-        folder = self.installers_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"WebODM_Setup-{release['version']}.exe"
-        if not path.exists() or net.sha256_file(path) != release["sha256"]:
-            self.say(f"downloading {release['url']}")
-            data = await net.fetch_async(release["url"], INSTALL_TIMEOUT, self.fetch)
-            if net.sha256(data) != release["sha256"]:
-                raise GeoctlError("checksum", f"the downloaded {INSTALLER} does not match the release's SHA-256")
-            part = path.with_suffix(".partial")
-            part.write_bytes(data)
-            part.replace(path)
-        for old in sorted(folder.glob("WebODM_Setup-*.exe"), key=lambda p: p.stat().st_mtime)[:-2]:
-            if old != path:
-                old.unlink()
-        return path
 
     async def run_installer(self, installer: Path, log: Path) -> None:
         self.say("Windows will now ask for administrator rights (a UAC prompt), for WebODM's installer")

@@ -27,7 +27,7 @@ from typing import Any, ClassVar
 
 from geoctl import discover, net
 from geoctl.backends.docker import BUSY_PY, Busy, HttpGet, _http_get
-from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry
+from geoctl.backends.docker_upgrade import DOWNLOAD_TIMEOUT, PLUGIN_INDEX, PLUGIN_PY, plugin_entry, plugin_result
 from geoctl.config import Install
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
@@ -39,6 +39,7 @@ DB_NAME = "webodm_dev"
 DB_USER = "postgres"
 DUMP_GLOB = "webodm-*.dump"
 DUMP_TIMEOUT = 3600
+INSTALL_TIMEOUT = 3600
 RELEASES_API = "https://api.github.com/repos/WebODM/WebODM/releases"
 
 
@@ -447,6 +448,28 @@ class NativeBackend:
         webodm = {"status": "update" if newer else "up_to_date", "version": have, "latest": latest["version"]}
         return {"webodm": webodm, "updates": int(newer), "unknown": 0}
 
+    def installers_dir(self) -> Path:
+        return self.backup_dir() / "installers"
+
+    async def download_installer(self, release: dict[str, str]) -> Path:
+        """The release's download checked by its SHA-256, kept beside the backups (the last two versions)."""
+        folder = self.installers_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        stem, ext = Path(self.ASSET).stem, Path(self.ASSET).suffix
+        path = folder / f"{stem}-{release['version']}{ext}"
+        if not path.exists() or net.sha256_file(path) != release["sha256"]:
+            self.say(f"downloading {release['url']}")
+            data = await net.fetch_async(release["url"], INSTALL_TIMEOUT, self.fetch)
+            if net.sha256(data) != release["sha256"]:
+                raise GeoctlError("checksum", f"the downloaded {self.ASSET} does not match the release's SHA-256")
+            part = path.with_suffix(".partial")
+            part.write_bytes(data)
+            part.replace(path)
+        for old in sorted(folder.glob(f"{stem}-*{ext}"), key=lambda p: p.stat().st_mtime)[:-2]:
+            if old != path:
+                old.unlink()
+        return path
+
     # --- plugins ----------------------------------------------------------------------------------------------------
 
     async def install_plugin_zip(self, zip_path: Path, sha256: str, plugin_id: str = "") -> dict[str, Any]:
@@ -468,12 +491,11 @@ class NativeBackend:
                 cwd=str(self.webodm),
                 env=env,
             )
-        m = re.search(r"^GEOCTL-PLUGIN-OK (\{.*\})\r?$", done.stdout, re.M)
-        if not m:
-            why = (done.stderr.strip().splitlines() or ["the install failed"])[-1]
-            raise GeoctlError("plugin_install", f"the plugin install failed: {why}")
-        info: dict[str, Any] = json.loads(m.group(1))
-        self.log_action(f"plugin {info['name']} result=ok upgraded={info['upgraded']}")
+        info = plugin_result(done)
+        if info["problem"]:
+            self.note(f"plugin {info['name']} is in place, but {info['problem']}")
+        result = "not-loaded" if info["problem"] else "ok"
+        self.log_action(f"plugin {info['name']} result={result} upgraded={info['upgraded']}")
         return info
 
     async def plugin_install(self, target: str, sha256: str = "", force: bool = False) -> dict[str, Any]:

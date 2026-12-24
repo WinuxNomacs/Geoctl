@@ -8,8 +8,9 @@ It works with WebODM. Geoctl is not officially associated with WebODM or its pro
 **Status: early development.** For Docker installs Geoctl installs new ones, and finds, records, reports on, fixes,
 starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
 Windows shows its status and health, starts and stops it, backs up and restores its database, installs plugins, and
-upgrades it to WebODM's latest release (and rolls it back). For WebODM's native macOS app, Geoctl finds it, manages it and
-shows its status and health; the rest is being built.
+upgrades it to WebODM's latest release (and rolls it back). For WebODM's native macOS app, Geoctl
+installs it, finds it, shows its status and health, starts and stops it, backs up and restores its database, and
+installs plugins; upgrades are being built.
 
 ## Install
 
@@ -34,6 +35,7 @@ uv tool install geoctl-cli
 | `geoctl discover` | Finds the WebODM installs on this machine, whoever made them, and says which Geoctl manages (read-only) |
 | `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
 | `geoctl install <folder> [--name N] [--data-dir D] [--port P]` | Installs a new Docker WebODM: clones WebODM into the folder (or reuses a checkout already there), makes its data folders (by default `<folder>-data/`: `media`, `db`, `backups`, `logs`) and writes Geoctl's settings; `geoctl start` then runs it. Needs git and a running Docker |
+| `geoctl install --native [--name N] [--app-dir D]` | On a Mac: installs WebODM's own macOS app from its latest release (see below) |
 | `geoctl installs` | Lists the installs Geoctl manages |
 | `geoctl status [--install N]` | What runs, the WebODM version and commit, the processing node (GPU or CPU, and why), the splat node, what is being processed, the containers (read-only) |
 | `geoctl start [--gpu\|--cpu] [--force]` | Starts WebODM: the GPU node when this host has an NVIDIA GPU that Docker can use (one retry, then the CPU node, with the reason recorded), then the splat node |
@@ -100,13 +102,21 @@ installer lists the database files as its own, and its uninstaller deletes them.
 
 Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple Silicon and macOS 14 or later. So far:
 
+- `install --native [--name N] [--app-dir D]`: the latest release's `WebODM.dmg`, into `/Applications` by default. It is
+  checked against the release's SHA-256, for its developer's signature and for Apple's notarization before it is put
+  in place, and it never replaces anything: an app that is there already is refused, and data from an earlier install
+  is kept. It is not started.
+- `start`: the desktop app (`127.0.0.1:29800`, a window), never the headless mode, which serves the whole network.
+- `stop`, `restart`: refused while something is processing. The app is asked to quit, as its own Quit does; what has
+  not ended in time is ended, the database cleanly first. Processes left by a crash are ended with `stop --force`.
+- `backup`, `restore`, `plugin install`: as on Windows. Only `.creds.json` goes with the dumps: it holds WebODM's secret key.
 - `discover`, `adopt`: the app in `/Applications` or `~/Applications`, whatever it was renamed to. Its data is always in
   `~/Library/Application Support/WebODM/data`, and its logs in `~/Library/Logs/WebODM`.
 - `status`: whether it runs, in which mode and on which port, its version, what it is processing.
 - `doctor`: read-only: the same checks as on Windows, the app's signature (whole, and its developer's), and whether Time
   Machine is set up, since Geoctl's backups hold the database and not the photos and results.
 
-`install`, `start`, `stop`, `upgrade` and `rollback` are not built yet: Geoctl says so and changes nothing.
+`check` says when a newer release is out; `upgrade` and `rollback` are not built yet: Geoctl says so and changes nothing.
 
 ## What `discover` finds
 

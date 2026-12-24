@@ -58,6 +58,7 @@ class MacApp:
             answer=lambda c: Completed(c, 0, f"BUSY {self.busy}\n"),
         )
         self.r.on("/usr/bin/codesign")
+        self.r.on("/bin/launchctl", "print", returncode=113)  # no keep-awake helper
         self.r.on("/usr/bin/tmutil", stdout="tmutil: No destinations configured.\n")
 
     def write_creds(self, creds: dict[str, str]) -> None:

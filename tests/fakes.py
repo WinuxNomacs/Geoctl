@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from geoctl.runner import Completed, Runner
 
-Answer = Completed | Callable[[tuple[str, ...]], Completed]
+# An answer may be a coroutine, for a program that keeps running.
+Answer = Completed | Callable[[tuple[str, ...]], Completed | Awaitable[Completed]]
 
 
 @dataclass
@@ -36,7 +37,7 @@ class FakeRunner(Runner):
         stdout: str = "",
         stderr: str = "",
         timed_out: bool = False,
-        answer: Callable[[tuple[str, ...]], Completed] | None = None,
+        answer: Callable[[tuple[str, ...]], Completed | Awaitable[Completed]] | None = None,
     ) -> FakeRunner:
         """Add a rule; a rule added later is tried first, so a test can override a default."""
         self.rules.insert(0, (prefix, answer or Completed(prefix, returncode, stdout, stderr, timed_out)))
@@ -61,7 +62,8 @@ class FakeRunner(Runner):
         for prefix, answer in self.rules:
             if cmd[: len(prefix)] == prefix:
                 if callable(answer):
-                    return answer(cmd)
+                    said = answer(cmd)
+                    return said if isinstance(said, Completed) else await said
                 return Completed(cmd, answer.returncode, answer.stdout, answer.stderr, answer.timed_out)
         raise AssertionError(f"FakeRunner: no rule for {' '.join(cmd)}")
 

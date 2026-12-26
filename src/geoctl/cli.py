@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, wsl
-from geoctl.backends import docker_backup, docker_install, docker_upgrade, macos_install
+from geoctl.backends import docker_backup, docker_install, docker_upgrade, macos_install, macos_keep_awake
 from geoctl.backends.docker import DockerBackend
 from geoctl.backends.native import NativeBackend
 from geoctl.backends.native_macos import NativeMacBackend
@@ -131,6 +131,8 @@ async def cmd_adopt(ctx: Context) -> Result:
     config.save(cfg)
     lines = [f"Adopted {stack.kind} {stack.id} as {name}; settings in {cfg.path}."]
     lines += [f"  {k} = {v}" for k, v in install.to_table().items() if v not in ("", None)]
+    if stack.kind == NativeMacBackend.KIND:
+        lines.append(f"To keep this Mac awake while it processes: geoctl keep-awake install --install {name}")
     return Result(
         data={"name": name, "install": install.to_table(), "config": str(cfg.path)},
         lines=lines,
@@ -472,7 +474,9 @@ async def cmd_install(ctx: Context) -> Result:
         lines = [f"WebODM {n['version']} installed at {n['install']['webodm_dir']}, managed as {n['name']}."]
         if n["existing_data"]:
             lines.append(f"It will use the data already in {Path(n['install']['media_dir']).parent}.")
-        return Result(data=n, lines=[*lines, f"Next: geoctl start --install {n['name']}"])
+        lines.append(f"Next: geoctl start --install {n['name']}")
+        lines.append(f"To keep this Mac awake while it processes: geoctl keep-awake install --install {n['name']}")
+        return Result(data=n, lines=lines)
     if not a.folder or a.app_dir:
         raise GeoctlError("usage", "a Docker install needs its folder; --app-dir goes with --native")
     r = await docker_install.install(
@@ -493,6 +497,30 @@ async def cmd_install(ctx: Context) -> Result:
             f"Next: geoctl start --install {r['name']}",
         ],
     )
+
+
+async def cmd_keep_awake(ctx: Context) -> Result:
+    native = ctx.native()
+    if not isinstance(native, NativeMacBackend):
+        raise GeoctlError("usage", "keep-awake is for WebODM's native macOS app")
+    k = macos_keep_awake.KeepAwake(native, ctx.config_path)
+    what = ctx.args.keep_awake_command
+    if what == "run":
+        r = await k.run()
+        return Result(data=r, lines=[("the Mac was kept awake: " if r["held"] else "not needed: ") + r["why"]])
+    if what == "uninstall":
+        r = await k.uninstall()
+        return Result(data=r, lines=["keep-awake helper removed" if r["uninstalled"] else "it was not installed"])
+    s = await (k.install() if what == "install" else k.status())
+    if not s["installed"]:
+        lines = ["not installed: this Mac may sleep while WebODM processes (geoctl keep-awake install)"]
+    elif not s["loaded"] or not s["program_exists"]:
+        lines = ["installed, but it does not work: geoctl doctor says why"]
+    elif s["held_since"]:
+        lines = [f"the Mac is kept awake for WebODM's tasks since {s['held_since']}"]
+    else:
+        lines = ["installed: the Mac stays awake while WebODM processes, on AC power"]
+    return Result(data=s, lines=[*lines, f"log: {s['log']}"], warnings=native.warnings if ctx.as_json else [])
 
 
 class _Parser(argparse.ArgumentParser):
@@ -626,6 +654,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--since", help="only since then (as docker logs takes it: 10m, 2026-12-20T10:00)")
     p.set_defaults(handler=cmd_logs)
 
+    p = sub.add_parser("keep-awake", parents=[common], help="macOS: keep the Mac awake while WebODM's app processes")
+    awake_sub = p.add_subparsers(dest="keep_awake_command", metavar="<what>", parser_class=_Parser, required=True)
+    for what, helptext in (
+        ("install", "add the background helper (a LaunchAgent of yours: no administrator rights)"),
+        ("uninstall", "remove it"),
+        ("status", "whether it is there and works (read-only)"),
+        ("run", "what the helper runs every minute: holds the Mac awake until the work ends"),
+    ):
+        q = awake_sub.add_parser(what, parents=[common], help=helptext)
+        q.set_defaults(handler=cmd_keep_awake)
+
     p = sub.add_parser("wsl", parents=[common], help="Windows only: WSL's and Docker Desktop's virtual disks")
     wsl_sub = p.add_subparsers(dest="wsl_command", metavar="<what>", parser_class=_Parser, required=True)
     q = wsl_sub.add_parser(
@@ -671,6 +710,7 @@ def _command_name(args: argparse.Namespace) -> str:
         getattr(args, "config_command", None),
         getattr(args, "plugin_command", None),
         getattr(args, "wsl_command", None),
+        getattr(args, "keep_awake_command", None),
     )
     return " ".join(w for w in words if w)
 

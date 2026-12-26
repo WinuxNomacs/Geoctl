@@ -77,6 +77,11 @@ class Runner:
                     err.decode(errors="replace"),
                     timed_out=True,
                 )
+            except asyncio.CancelledError:  # nobody waits for it any more
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+                raise
         return Completed(
             tuple(args),
             proc.returncode if proc.returncode is not None else -1,

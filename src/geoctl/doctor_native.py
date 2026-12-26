@@ -6,6 +6,7 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
+from geoctl.backends.macos_keep_awake import KeepAwake
 from geoctl.backends.native import DUMP_GLOB, NativeBackend
 from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
@@ -16,6 +17,8 @@ UNINSTALL_LOG = "unins000.dat"
 DB_IN_LOG = "data\\db\\".encode("utf-16-le")
 # The app's own copy of the database from its Postgres 9.6 to 18 upgrade, which it never removes.
 OLD_DB_COPY = "db-backup-9.6"
+# A Mac kept awake this long is more likely held by a stuck task than by a real one.
+LONG_HOLD_HOURS = 24
 
 
 def _folder_size(folder: Path) -> int:
@@ -47,6 +50,7 @@ class NativeDoctor:
         if isinstance(self.b, NativeMacBackend):
             await self.check_signature(self.b)
             await self.check_time_machine()
+            await self.check_keep_awake(self.b)
         return self.findings
 
     async def check_state(self) -> None:
@@ -136,6 +140,34 @@ class NativeDoctor:
                 f" ({self.b.data / 'media'})",
                 "System Settings > General > Time Machine, unless another backup covers them",
             )
+
+    async def check_keep_awake(self, b: NativeMacBackend) -> None:
+        s = await KeepAwake(b).status()
+        again = "geoctl keep-awake install"
+        if not s["installed"] and not s["loaded"]:
+            self.add("keep-awake", "info", "nothing keeps this Mac awake while WebODM processes", again)
+        elif not s["program_exists"]:
+            what = s["program"] or f"readable {s['plist']}"
+            self.add("keep-awake", "warning", f"the keep-awake helper cannot start: no {what}", again)
+        elif not s["loaded"]:
+            self.add("keep-awake", "warning", "the keep-awake helper is installed, but macOS has not loaded it", again)
+        elif s["last_exit"]:
+            self.add(
+                "keep-awake",
+                "warning",
+                f"the keep-awake helper's last run failed (exit code {s['last_exit']})",
+                f"see {s['log']}; {again} if Geoctl was moved",
+            )
+        elif s["held_since"]:
+            since = datetime.fromisoformat(s["held_since"])
+            hours = (datetime.now(UTC) - since).total_seconds() / 3600
+            msg = f"the Mac is kept awake for WebODM's tasks since {since:%Y-%m-%d %H:%M}"
+            if hours > LONG_HOLD_HOURS:
+                self.add("keep-awake", "warning", f"{msg} ({hours:.0f} hours)", "cancel a stuck task in WebODM")
+            else:
+                self.add("keep-awake", "ok", msg)
+        else:
+            self.add("keep-awake", "ok", "the Mac is kept awake while WebODM processes, on AC power")
 
     def check_uninstaller(self) -> None:
         log = Path(self.i.webodm_dir) / UNINSTALL_LOG

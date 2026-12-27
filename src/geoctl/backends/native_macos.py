@@ -12,11 +12,14 @@ Read from the app's own scripts (`paths.js`, `utils.js`, `nodeodm.js`, `main.js`
 
 from __future__ import annotations
 
+import json
+import plistlib
+import shutil
 from pathlib import Path
 from typing import Any
 
 from geoctl import discover
-from geoctl.backends.native import AppProcess, NativeBackend
+from geoctl.backends.native import AppProcess, NativeBackend, NotReplaced
 from geoctl.output import GeoctlError, Refused
 
 # The developer's Apple team, as in the signature of the 4.1.2 release (Developer ID Application: Piero Toffanin).
@@ -24,6 +27,11 @@ TEAM_ID = "A43476BK95"
 # How long the app gets to quit by itself, then its last processes after being asked, before they are killed.
 QUIT_TIMEOUT = 90
 LAST_TIMEOUT = 15
+# Beside the app, so that putting one in its place is a rename: the one being put in, and the one the last upgrade
+# replaced. The Finder hides both, and `discover` passes over them.
+FRESH_NAME = ".geoctl-new-WebODM.app"
+KEPT_NAME = ".geoctl-previous-WebODM.app"
+BUILDS = "builds.json"
 REQUIREMENT = f'anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}"'
 
 
@@ -36,6 +44,8 @@ class NativeMacBackend(NativeBackend):
         library = Path.home() / "Library"
         self.bundle = Path(self.install.webodm_dir)
         self.exe = self.bundle / discover.MACOS_EXE
+        self.fresh = self.bundle.with_name(FRESH_NAME)
+        self.kept = self.bundle.with_name(KEPT_NAME)
         self.app = self.bundle / "Contents" / "Resources" / "app"
         self.data = library / "Application Support" / "WebODM" / "data"
         self.logs = library / "Logs" / "WebODM"
@@ -165,13 +175,124 @@ class NativeMacBackend(NativeBackend):
             return {"stopped": True, "pid": None}
         return await super().stop(force)
 
-    # --- not built yet ------------------------------------------------------------------------------------------------
+    async def make_stopped(self, force: bool) -> None:
+        """What an app that crashed left running (its database above all) must be gone too."""
+        if await self.main_process() is not None or await self.processes():
+            await self.stop(force)
 
-    def _not_yet(self, what: str) -> GeoctlError:
-        return GeoctlError("not_yet", f"{self.install.name} is a {self.KIND} install: Geoctl does not {what} it yet")
+    # --- upgrade, rollback ------------------------------------------------------------------------------------------
 
-    async def upgrade(self, force: bool = False) -> dict[str, Any]:
-        raise self._not_yet("upgrade")
+    def require_installed(self) -> None:
+        if self.platform == "darwin" and not self.exe.is_file() and self.identity(self.kept) != ("", ""):
+            raise GeoctlError(
+                "not_installed",
+                f"an upgrade was cut off and {self.bundle} is not in place: geoctl rollback puts it back",
+            )
+        super().require_installed()
 
-    async def rollback(self, force: bool = False) -> dict[str, Any]:
-        raise self._not_yet("roll back")
+    @staticmethod
+    def identity(bundle: Path) -> tuple[str, str]:
+        """An app's version and build. The developer has replaced a release's download under the same version."""
+        try:
+            info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
+            return str(info["CFBundleShortVersionString"]), str(info["CFBundleVersion"])
+        except (OSError, ValueError, KeyError, plistlib.InvalidFileException):
+            return "", ""
+
+    @property
+    def builds_path(self) -> Path:
+        return self.record_path.with_name(BUILDS)
+
+    def known_builds(self) -> dict[str, str]:
+        """The SHA-256 of the download each version and build came from, as far as Geoctl has seen them."""
+        try:
+            known = json.loads(self.builds_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return known if isinstance(known, dict) else {}
+
+    def remember_build(self, bundle: Path, sha256: str) -> None:
+        self.builds_path.parent.mkdir(parents=True, exist_ok=True)
+        known = {**self.known_builds(), " ".join(self.identity(bundle)): sha256}
+        self.builds_path.write_text(json.dumps(known, indent=2), encoding="utf-8")
+
+    def same_version(self, latest: dict[str, str]) -> str:
+        known = self.known_builds().get(" ".join(self.identity(self.bundle)))
+        if known is None:
+            return "unknown_build"
+        return "up_to_date" if known == latest["sha256"] else "rebuilt"
+
+    async def get_ready(self, latest: dict[str, str]) -> Path | None:
+        """The new app, checked, beside the installed one; None when that one is the release's own build."""
+        from geoctl.backends import macos_install
+        from geoctl.doctor import version_gt
+
+        have = self.identity(self.bundle)
+        if latest["version"] == have[0]:
+            if self.same_version(latest) == "up_to_date":
+                return None
+        elif not version_gt(latest["version"], have[0]):
+            return None
+        macos_install.check_folder(self.bundle.parent)
+        dmg = await self.download_installer(latest)
+        async with macos_install.mounted(self.runner, dmg) as image:
+            source = image / self.APP
+            self.say("checking the app's signature and notarization")
+            await macos_install.check_app(self, source, latest["version"])
+            self.remember_build(source, latest["sha256"])
+            ready = None
+            if self.identity(source) != have:
+                self.say(f"copying it beside {self.bundle}, while WebODM still runs")
+                await macos_install.copy_app(self, source, self.fresh)
+                ready = self.fresh
+        dmg.unlink(missing_ok=True)
+        return ready
+
+    def swap(self, new: Path, aside: Path) -> None:
+        """`new` in the app's place, what was there at `aside`: two renames, the first undone if the second fails."""
+        try:
+            if aside.exists():
+                shutil.rmtree(aside)
+            was_there = self.bundle.exists()
+            if was_there:
+                self.bundle.rename(aside)
+            try:
+                new.rename(self.bundle)
+            except OSError:
+                if was_there:
+                    aside.rename(self.bundle)
+                raise
+        except PermissionError as e:
+            raise NotReplaced(
+                "no_access",
+                f"macOS did not let Geoctl replace {self.bundle} ({e.strerror}): allow the program Geoctl runs in "
+                "(your terminal) in System Settings > Privacy & Security > App Management",
+            ) from None
+        except OSError as e:
+            raise NotReplaced("replace", f"could not replace {self.bundle}: {e}") from None
+
+    async def put_in_place(self, ready: Path, dump: Path) -> None:
+        self.say(f"putting the new app in place (the old one is kept as {self.kept})")
+        self.swap(ready, self.kept)
+
+    async def previous(self, record: dict[str, Any]) -> Path:
+        was = (record["from"], record["from_build"])
+        name = f"WebODM {was[0]} (build {was[1]})"
+        if self.identity(self.kept) == was:
+            wrong = await self.signature(self.kept)
+            if wrong:
+                raise GeoctlError("signature", f"the kept {name} does not verify, nothing was changed: {wrong}")
+            return self.kept
+        if self.identity(self.bundle) != was:
+            raise GeoctlError("no_app", f"{name} is not kept any more ({self.kept}): nothing was changed")
+        if not record.get("rolling_back"):
+            raise GeoctlError("no_upgrade", f"{name} was never replaced: there is no upgrade to roll back")
+        return self.bundle  # a rollback cut off after it put the app back
+
+    async def go_back(self, previous: Path, record: dict[str, Any]) -> None:
+        if previous != self.bundle:
+            self.say(f"putting back WebODM {record['from']}")
+            self.swap(previous, self.fresh)
+
+    def discard(self) -> None:
+        shutil.rmtree(self.fresh, ignore_errors=True)

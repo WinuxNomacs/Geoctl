@@ -9,8 +9,8 @@ It works with WebODM. Geoctl is not officially associated with WebODM or its pro
 starts, stops, backs up, restores, upgrades and rolls back existing ones. For WebODM's native Windows app, Geoctl run on
 Windows shows its status and health, starts and stops it, backs up and restores its database, installs plugins, and
 upgrades it to WebODM's latest release (and rolls it back). For WebODM's native macOS app, Geoctl
-installs it, finds it, shows its status and health, starts and stops it, backs up and restores its database, and
-installs plugins; upgrades are being built.
+installs it, finds it, shows its status and health, starts and stops it, backs up and restores its database, installs
+plugins, upgrades it and rolls it back.
 
 ## Install
 
@@ -101,7 +101,7 @@ installer lists the database files as its own, and its uninstaller deletes them.
 
 ## WebODM's native macOS app
 
-Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple Silicon and macOS 14 or later. So far:
+Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple Silicon and macOS 14 or later.
 
 - `install --native [--name N] [--app-dir D]`: the latest release's `WebODM.dmg`, into `/Applications` by default. It is
   checked against the release's SHA-256, for its developer's signature and for Apple's notarization before it is put
@@ -121,8 +121,15 @@ Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple 
   and, while tasks are queued or running, holds macOS's own `caffeinate -s`. That works on AC power only: on battery
   the Mac sleeps as usual. The display may still turn off, and an open lid is assumed. `keep-awake status` and `doctor` say whether it
   works, `keep-awake uninstall` removes it. macOS may announce it as a background item named after Python.
-
-`check` says when a newer release is out; `upgrade` and `rollback` are not built yet: Geoctl says so and changes nothing.
+- `check`: the installed version against WebODM's latest release on GitHub, and its build too: a release's download has been
+  replaced under the same version. For an app Geoctl did not install, it says the build is not known; `upgrade` compares.
+- `upgrade`: refused while something is processing. The new app is downloaded, checked as `install` does and copied
+  beside the installed one while WebODM still runs. Then a backup, a stop, a copy of the stopped database (`<dump>.db`), the
+  two apps exchanged, and a start, which migrates the database. The old app is kept, hidden, as
+  `.geoctl-previous-WebODM.app` (1.5 GB) until the next upgrade. An app that cannot be replaced is started again as
+  it was; macOS may ask to allow your terminal in System Settings > Privacy & Security > App Management.
+- `rollback`: the kept app and the database copy put back, without a download. Work done in WebODM since the upgrade is
+  not in that copy. A rollback that was cut off is finished by running it again.
 
 ## What `discover` finds
 

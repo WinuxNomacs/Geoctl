@@ -18,15 +18,21 @@ SECRET = "django-secret-value"  # noqa: S105 (made up)
 PASSWORD = "pg-password-value"  # noqa: S105 (made up)
 
 
-def make_bundle(folder: Path, name: str = "WebODM.app", bundle_id: str = "org.webodm.desktop") -> Path:
+def make_bundle(
+    folder: Path,
+    name: str = "WebODM.app",
+    bundle_id: str = "org.webodm.desktop",
+    version: str = "4.1.2",
+    build: str = "185",
+) -> Path:
     bundle = folder / name
     app = bundle / "Contents/Resources/app"
     (app / "apps/WebODM").mkdir(parents=True)
     (bundle / "Contents/MacOS").mkdir()
     (bundle / "Contents/MacOS/WebODM").write_text("")
-    (app / "BUILD").write_text("185")
-    (app / "apps/WebODM/package.json").write_text('{"version": "4.1.2"}')
-    info = {"CFBundleIdentifier": bundle_id, "CFBundleShortVersionString": "4.1.2", "CFBundleVersion": "185"}
+    (app / "BUILD").write_text(build)
+    (app / "apps/WebODM/package.json").write_text(json.dumps({"version": version}))
+    info = {"CFBundleIdentifier": bundle_id, "CFBundleShortVersionString": version, "CFBundleVersion": build}
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     return bundle
 
@@ -92,6 +98,8 @@ class MacApp:
             if pid == 4242 and cmd[1] == "-TERM":
                 if self.quits:
                     self.procs = {p: v for p, v in self.procs.items() if p in self.outlive}
+                    if 4243 not in self.procs:
+                        (self.data / "db/postmaster.pid").unlink(missing_ok=True)
             elif self.outlive.get(pid, "-TERM") == cmd[1]:
                 self.procs.pop(pid, None)
         return Completed(cmd, 0)
@@ -206,13 +214,6 @@ async def test_doctor_says_the_photos_have_no_copy_without_time_machine(mac: Mac
     assert "time-machine" in {f.check for f in await NativeDoctor(mac.backend()).run()}
     mac.r.on("/usr/bin/tmutil", stdout="Name          : Backup\nKind          : Local\n")
     assert "time-machine" not in {f.check for f in await NativeDoctor(mac.backend()).run()}
-
-
-async def test_what_is_not_built_yet_says_so_and_stops_nothing(mac: MacApp) -> None:
-    mac.run_app()
-    for call in (mac.backend().upgrade, mac.backend().rollback):
-        with pytest.raises(GeoctlError, match="yet"):
-            await call()
 
 
 async def test_start_opens_the_app_as_macos_does_and_waits_until_webodm_answers(mac: MacApp) -> None:

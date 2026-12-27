@@ -9,6 +9,7 @@ import pytest
 from geoctl import cli, config, discover, net
 from geoctl.backends import macos_install
 from geoctl.backends.native import RELEASES_API
+from geoctl.backends.native_macos import FRESH_NAME, NativeMacBackend
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed
 from tests.fakes import FakeRunner
@@ -88,6 +89,8 @@ async def test_the_app_is_placed_recorded_and_not_started(mac: Mac) -> None:
     assert (r["version"], r["existing_data"]) == ("4.1.2", False)
     saved = config.load(mac.cfg.path).installs["production"]
     assert (saved.kind, saved.webodm_dir) == ("macos-native", str(mac.apps / "WebODM.app"))
+    b = NativeMacBackend(saved, mac.r, platform="darwin", fetch=mac.fetch)
+    assert (await b.check())["webodm"]["status"] == "up_to_date"  # its build is known from the install
     assert not mac.mounted and not mac.r.ran("/usr/bin/env")
     assert not list((Path(saved.backup_dir) / "installers").iterdir())  # the image is not kept
 
@@ -127,7 +130,7 @@ async def test_a_copy_that_does_not_verify_is_removed(mac: Mac) -> None:
 
 
 async def test_a_copy_cut_off_earlier_does_not_stop_the_next_install(mac: Mac) -> None:
-    (mac.apps / macos_install.COPY_NAME / "Contents").mkdir(parents=True)
+    (mac.apps / FRESH_NAME / "Contents").mkdir(parents=True)
     await mac.install()
     assert [p.name for p in mac.apps.iterdir()] == ["WebODM.app"]
 

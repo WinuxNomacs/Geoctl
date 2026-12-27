@@ -41,6 +41,11 @@ DUMP_GLOB = "webodm-*.dump"
 DUMP_TIMEOUT = 3600
 INSTALL_TIMEOUT = 3600
 RELEASES_API = "https://api.github.com/repos/WebODM/WebODM/releases"
+RECORD = "last-upgrade.json"
+
+
+class NotReplaced(GeoctlError):
+    """Another version could not be put in place, and the one that was there still is, untouched."""
 
 
 @dataclass(frozen=True)
@@ -126,11 +131,27 @@ class NativeBackend:
         """Stops the database cleanly and ends the app and its children; what went wrong, if anything did."""
         raise NotImplementedError
 
-    async def upgrade(self, force: bool = False) -> dict[str, Any]:
+    async def get_ready(self, latest: dict[str, str]) -> Path | None:
+        """The latest release, downloaded and checked while WebODM still runs; None when it is what is installed."""
         raise NotImplementedError
 
-    async def rollback(self, force: bool = False) -> dict[str, Any]:
+    async def put_in_place(self, ready: Path, dump: Path) -> None:
+        """What `get_ready` gave, in the place of the stopped app; `dump` names the logs."""
         raise NotImplementedError
+
+    async def previous(self, record: dict[str, Any]) -> Path:
+        """What puts back the version an upgrade replaced, checked, before anything is stopped."""
+        raise NotImplementedError
+
+    async def go_back(self, previous: Path, record: dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def discard(self) -> None:
+        """Removes a version made ready, or taken out, that is not needed any more."""
+
+    def same_version(self, latest: dict[str, str]) -> str:
+        """`check`'s status when the latest release has the installed version's number."""
+        return "up_to_date"
 
     # --- helpers --------------------------------------------------------------------------------------------------
 
@@ -444,9 +465,17 @@ class NativeBackend:
             latest = await self.release()
         except GeoctlError as e:
             return {"webodm": {"status": "unknown", "detail": e.message, "version": have}, "updates": 0, "unknown": 1}
-        newer = version_gt(latest["version"], have)
-        webodm = {"status": "update" if newer else "up_to_date", "version": have, "latest": latest["version"]}
-        return {"webodm": webodm, "updates": int(newer), "unknown": 0}
+        status = "update" if version_gt(latest["version"], have) else "up_to_date"
+        if latest["version"] == have:
+            status = self.same_version(latest)
+        webodm = {"status": status, "version": have, "latest": latest["version"]}
+        if status in ("rebuilt", "unknown_build"):
+            webodm["build"] = self.build()
+        return {
+            "webodm": webodm,
+            "updates": int(status in ("update", "rebuilt")),
+            "unknown": int(status == "unknown_build"),
+        }
 
     def installers_dir(self) -> Path:
         return self.backup_dir() / "installers"
@@ -469,6 +498,143 @@ class NativeBackend:
             if old != path:
                 old.unlink()
         return path
+
+    # --- upgrade, rollback ------------------------------------------------------------------------------------------
+
+    def copy_db(self, dest: Path) -> None:
+        """The database folder as it is with the app stopped (a consistent copy), for putting it back as a whole."""
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(self.data / "db", dest)
+        shutil.copy2(self.data / ".creds.json", dest / "geoctl-creds.json")
+
+    def put_back_db(self, copy: Path) -> None:
+        db = self.data / "db"
+        if db.exists():
+            shutil.rmtree(db)
+        shutil.copytree(copy, db, ignore=shutil.ignore_patterns("geoctl-creds.json"))
+        shutil.copy2(copy / "geoctl-creds.json", self.data / ".creds.json")
+
+    def db_fingerprint(self) -> list[tuple[str, int, int]]:
+        """Each file of the stopped database folder: its path, size and time. An installer must change none."""
+        db = self.data / "db"
+        return sorted(
+            (str(p.relative_to(db)), p.stat().st_size, p.stat().st_mtime_ns) for p in db.rglob("*") if p.is_file()
+        )
+
+    @property
+    def record_path(self) -> Path:
+        return Path(self.install.log_dir or self.backup_dir()) / RECORD
+
+    def write_record(self, record: dict[str, Any]) -> None:
+        self.record_path.parent.mkdir(parents=True, exist_ok=True)
+        self.record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    async def upgrade(self, force: bool = False) -> dict[str, Any]:
+        """The new version made ready, a backup, a copy of the stopped database, the new version in place, then a start
+        (the app migrates)."""
+        self.require_installed()
+        if await self.main_process() is None:
+            raise GeoctlError("not_running", "WebODM is not running: geoctl start first (the backup needs it)")
+        await self.require_idle("upgrading", force)
+        have = self.version()
+        latest = await self.release()
+        try:
+            ready = await self.get_ready(latest)
+            if ready is None:
+                self.say(f"WebODM {have} is the latest release")
+                return {"from": have, "to": have, "changed": False}
+            return await self.replace_with(ready, latest["version"], force)
+        finally:
+            self.discard()
+
+    async def replace_with(self, ready: Path, version: str, force: bool) -> dict[str, Any]:
+        have, build = self.version(), self.build()
+        dump = Path((await self.backup())["file"])
+        await self.stop(force)
+        copy = dump.with_suffix(".db")
+        self.say(f"copying the stopped database to {copy}")
+        try:
+            self.copy_db(copy)
+            before = self.db_fingerprint()
+            self.write_record(
+                {"from": have, "from_build": build, "to": version, "dump": str(dump), "db_copy": str(copy)}
+            )
+        except OSError as e:
+            shutil.rmtree(copy, ignore_errors=True)
+            self.log_action(f"upgrade result=failed step=copy from={have}")
+            await self.start(force)
+            raise GeoctlError(
+                "db_copy", f"could not copy the database ({e}): nothing was upgraded, and WebODM {have} runs again"
+            ) from None
+        try:
+            await self.put_in_place(ready, dump)
+        except NotReplaced as e:
+            self.log_action(f"upgrade result=failed step=replace from={have}")
+            await self.start(force)
+            raise GeoctlError(e.code, f"{e.message}. Nothing was upgraded, and WebODM {have} runs again") from None
+        except GeoctlError as e:
+            self.log_action(f"upgrade result=failed step=installer from={have}")
+            raise GeoctlError(
+                e.code, f"{e.message}. The database copy is {copy}; geoctl rollback puts {have} back"
+            ) from None
+        if self.db_fingerprint() != before:
+            self.note("the installer changed the database folder: putting back the copy taken before it ran")
+            self.put_back_db(copy)
+        try:
+            await self.start(force)  # nothing to do when the installer started the app at its end
+        except GeoctlError as e:
+            self.log_action(f"upgrade result=failed step=start from={have} to={self.version()}")
+            raise GeoctlError(e.code, f"{e.message}. geoctl rollback puts {have} back") from None
+        self.log_action(f"upgrade result=ok from={have} build={build} to={self.version()} build={self.build()}")
+        return {
+            "from": have,
+            "from_build": build,
+            "to": self.version(),
+            "to_build": self.build(),
+            "changed": True,
+            "backup": str(dump),
+            "db_copy": str(copy),
+        }
+
+    async def make_stopped(self, force: bool) -> None:
+        if await self.main_process() is not None:
+            await self.stop(force)
+
+    async def rollback(self, force: bool = False) -> dict[str, Any]:
+        """The version from before the last upgrade, then the database copy taken before it, then a start."""
+        self.require_platform()
+        try:
+            record: dict[str, Any] = json.loads(self.record_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise GeoctlError("no_upgrade", f"no upgrade to roll back ({self.record_path})") from None
+        copy = Path(record["db_copy"])
+        if not (copy / "PG_VERSION").exists():
+            raise GeoctlError("no_copy", f"the database copy {copy} is gone: restore the dump {record['dump']} instead")
+        previous = await self.previous(record)
+        await self.make_stopped(force)
+        self.write_record({**record, "rolling_back": True})  # cut off from here on, a second run finishes it
+        try:
+            await self.go_back(previous, record)
+        except NotReplaced as e:
+            self.log_action("rollback result=failed step=replace")
+            await self.start(force)
+            raise GeoctlError(
+                e.code, f"{e.message}. Nothing was rolled back, and WebODM {self.version()} runs again"
+            ) from None
+        self.say(f"putting back the database as it was before the upgrade, from {copy}")
+        try:
+            self.put_back_db(copy)
+        except OSError as e:
+            self.log_action("rollback result=failed step=database")
+            raise GeoctlError(
+                "db_copy", f"could not put back the database ({e}): WebODM is left stopped. Run geoctl rollback again"
+            ) from None
+        self.record_path.unlink()  # done: a second rollback would undo the work done since this one
+        self.discard()
+        await self.start(force)
+        self.log_action(f"rollback result=ok to={record['from']}")
+        return {"rolled_back_to": record["from"], "version": self.version(), "build": self.build()}
 
     # --- plugins ----------------------------------------------------------------------------------------------------
 

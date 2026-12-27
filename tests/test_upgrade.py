@@ -607,7 +607,7 @@ async def test_an_upgrade_rolled_back_by_itself_leaves_nothing_to_roll_back(
     assert not record_of(w).exists()
 
 
-@pytest.mark.parametrize("broken", ["gone", "altered", "commit", "image", "edited"])
+@pytest.mark.parametrize("broken", ["gone", "altered", "cut short", "commit", "image", "edited"])
 async def test_a_rollback_that_could_not_finish_stops_nothing(
     world: tuple[World, docker.DockerBackend], broken: str
 ) -> None:
@@ -618,6 +618,9 @@ async def test_a_rollback_that_could_not_finish_stops_nothing(
         dump.unlink()
     elif broken == "altered":
         dump.write_bytes(b"not a dump")
+    elif broken == "cut short":  # only pg_restore can tell
+        listing = ("docker", "exec", "-i", "db-id", "pg_restore", "--list")
+        w.e.runner.on(*listing, answer=lambda c: Completed(c, int(w.e.runner.files[-1][0] == dump)))
     elif broken == "commit":
         w.e.runner.on("git", "-C", str(w.e.webodm_dir), "cat-file", returncode=128)
     elif broken == "image":
@@ -628,6 +631,23 @@ async def test_a_rollback_that_could_not_finish_stops_nothing(
     with pytest.raises(GeoctlError, match="nothing was changed"):
         await w.upgrader(b).rollback()
     assert len(w.e.composed("down")) == downs and len(w.e.running_services()) == 5 and record_of(w).exists()
+
+
+async def test_a_rollback_with_webodm_stopped_still_checks_the_dump_first(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    dump = Path((await w.upgrader(b).upgrade())["backup"])
+    await b.stop()
+    whole = dump.read_bytes()
+    dump.write_bytes(b"not a dump")
+    with pytest.raises(GeoctlError, match="nothing was changed"):
+        await w.upgrader(b).rollback()
+    assert w.head == NEW
+    dump.write_bytes(whole)
+    assert (await w.upgrader(b).rollback())["before"] == "" and w.head == OLD
+    assert any("is not backed up" in x for x in b.warnings)
 
 
 async def test_a_rollback_whose_backup_first_fails_changes_nothing_unless_forced(

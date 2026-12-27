@@ -106,15 +106,13 @@ def _env_file(path: Path) -> dict[str, str]:
     return values
 
 
-# Never through a proxy: HTTP_PROXY would hand it these local requests, the splat node's token with them.
-_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
 def _http_get(url: str, timeout: float, headers: dict[str, str] | None = None) -> tuple[int | None, str]:
-    """The HTTP status and body; (None, reason) when nothing answers. Only local URLs are asked here."""
+    """The HTTP status and body; (None, reason) when nothing answers. Only local URLs are asked here, and
+    never through a proxy: HTTP_PROXY would hand it these requests, the splat node's token with them."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, headers=headers or {})  # noqa: S310 (http to localhost only)
     try:
-        with _direct.open(request, timeout=timeout) as response:
+        with direct.open(request, timeout=timeout) as response:
             return int(response.status), response.read(1 << 20).decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, ""

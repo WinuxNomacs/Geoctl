@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from geoctl.backends.docker import unsupported_files
 from geoctl.config import Config, Install, default_data_dir
 from geoctl.discover import NATIVE_NOTE, WSL_NOTE, Found
 from geoctl.output import GeoctlError, Refused
@@ -38,6 +39,11 @@ def default_name(found: Found) -> str:
     return last.removesuffix(".app").replace(" ", "-").lower()
 
 
+def full_path(given: str) -> str:
+    """As typed on the command line, from the folder it was typed in: the settings are read from any folder."""
+    return str(Path(given).expanduser().resolve())
+
+
 def splatnode_for(found: list[Found], stack: Found) -> Found | None:
     """The splat node that joined this stack's Docker network, if one did."""
     network = stack.details.get("network")
@@ -53,6 +59,13 @@ def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str
     if stack.details.get("wsl"):
         raise Refused("wsl_install", f"{stack.id} is not adopted here: " + WSL_NOTE.format(location=stack.location))
     if stack.kind == "docker":
+        used = unsupported_files(stack.details.get("compose_files", []))
+        if used:
+            raise Refused(
+                "options",
+                f"{stack.id} is not adopted: it runs with {', '.join(used)}, options Geoctl does not handle yet, so "
+                "its first restart would drop them. Keep running it with webodm.sh",
+            )
         node = splatnode_for(found, stack)
         install = Install(
             name=name,
@@ -87,7 +100,7 @@ def install_from(found: list[Found], stack: Found, name: str, *, backup_dir: str
         )
     else:
         raise GeoctlError("not_webodm", f"{stack.id} is a {stack.kind}, not a WebODM install")
-    install.backup_dir = backup_dir or str(Path(data) / "backups")
-    install.log_dir = log_dir or str(Path(data) / "logs")
+    install.backup_dir = full_path(backup_dir) if backup_dir else str(Path(data) / "backups")
+    install.log_dir = full_path(log_dir) if log_dir else str(Path(data) / "logs")
     install.check()
     return install

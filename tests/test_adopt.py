@@ -96,3 +96,38 @@ def test_discover_shows_which_installs_are_managed(cfg_path: Path) -> None:
     run(r, "adopt", "webodm", "--name", "prod", "--config", str(cfg_path))
     code, doc = run(r, "discover", "--config", str(cfg_path))
     assert code == 0 and doc["data"]["installs"][0]["managed_as"] == "prod"  # type: ignore[index]
+
+
+def in_volumes(stack: list[dict[str, object]]) -> list[dict[str, object]]:
+    for c in stack:
+        for m in c["Mounts"]:  # type: ignore[attr-defined]
+            name = "webodm_appmedia" if "media" in m["Destination"] else "webodm_dbdata"
+            m.update(Type="volume", Name=name, Source=f"/var/lib/docker/volumes/{name}/_data")
+    return stack
+
+
+def test_a_stock_stack_with_its_data_in_volumes_is_adopted_with_the_volumes_names(cfg_path: Path) -> None:
+    """Their folders are Docker's own (root's): given to Compose as folders, WebODM would not start again."""
+    code, doc = run(runner_with(in_volumes(samples.stock_stack())), "adopt", "webodm", "--config", str(cfg_path))
+    assert code == 0, doc
+    install = config.load(cfg_path).installs["webodm"]
+    assert (install.media_dir, install.db_dir) == ("appmedia", "dbdata")
+
+
+def test_a_stack_run_with_options_geoctl_would_drop_is_not_adopted(cfg_path: Path) -> None:
+    stack = samples.stock_stack()
+    for c in stack:
+        c["Config"]["Labels"]["com.docker.compose.project.config_files"] += ",/srv/webodm/docker-compose.ssl.yml"
+    code, doc = run(runner_with(stack), "adopt", "webodm", "--config", str(cfg_path))
+    assert code == 3 and "docker-compose.ssl.yml" in doc["error"]["message"]  # type: ignore[index]
+    assert not cfg_path.exists()
+
+
+def test_folders_given_to_adopt_are_kept_in_full(cfg_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(cfg_path.parent)
+    r = runner_with(samples.stock_stack())
+    code, doc = run(r, "adopt", "webodm", "--backup-dir", "b", "--log-dir", "../l", "--config", str(cfg_path))
+    assert code == 0, doc
+    install = config.load(cfg_path).installs["webodm"]
+    here = cfg_path.parent.resolve()
+    assert (Path(install.backup_dir), Path(install.log_dir)) == (here / "b", here.parent / "l")

@@ -7,7 +7,6 @@ network (newer WebODM, images, plugins) is `geoctl check`'s.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 from dataclasses import asdict, dataclass
@@ -15,8 +14,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from geoctl.backends.database import dumps
 from geoctl.backends.docker import NODE, SERVICES, DockerBackend, P
+from geoctl.config import is_volume
 from geoctl.discover import WSL_NOTE, Found, docker_stacks, wsl_hosted
+from geoctl.output import GeoctlError
 
 LEVELS = ("ok", "info", "warning", "problem")
 # Containers that stopped within this many seconds of each other stopped together (Docker or the machine shut down).
@@ -124,7 +126,7 @@ class Doctor:
         await self.check_gpu(containers)
         self.check_disks()
         self.check_backups()
-        self.check_plugins()
+        await self.check_plugins()
         await self.check_splatnode()
         await self.check_busy(containers)
         return self.findings
@@ -184,7 +186,7 @@ class Doctor:
                 "settings",
                 "warning",
                 "; ".join(drift),
-                "take the containers' values into the settings, or recreate the containers with geoctl start",
+                "take the containers' values into the settings, if they are this WebODM's",
                 "readopt",
             )
         else:
@@ -319,7 +321,7 @@ class Doctor:
     def check_disks(self) -> None:
         seen: set[int] = set()
         for what, path in (("media", self.i.media_dir), ("database", self.i.db_dir), ("backups", self.i.backup_dir)):
-            p = _existing(path) if path else None
+            p = _existing(path) if path and not is_volume(path) else None
             if p is None:
                 continue
             try:
@@ -339,19 +341,19 @@ class Doctor:
 
     def check_backups(self) -> None:
         folder = Path(self.i.backup_dir)
-        dumps = sorted(folder.glob("webodm-*.dump")) if folder.is_dir() else []
-        if not dumps:
+        kept = dumps(folder)
+        if not kept:
             self.add(
                 "backups", "warning", f"no database backup in {folder}", "geoctl backup (WebODM must run)", "backup"
             )
             return
-        newest = dumps[-1]
+        newest = kept[-1]
         age = (datetime.now(UTC) - datetime.fromtimestamp(newest.stat().st_mtime, UTC)).days
         level = "info" if age > OLD_BACKUP_DAYS else "ok"
         self.add(
             "backups",
             level,
-            f"{len(dumps)} backup(s); the newest, {newest.name}, is {age} day(s) old",
+            f"{len(kept)} backup(s); the newest, {newest.name}, is {age} day(s) old",
             "geoctl backup" if level == "info" else "",
             "backup" if level == "info" else "",
         )
@@ -364,22 +366,24 @@ class Doctor:
                 "backup",
             )
 
-    def check_plugins(self) -> None:
+    async def check_plugins(self) -> None:
         version = self.b.version()
-        plugins = Path(self.i.media_dir) / "plugins"
-        if not version or not plugins.is_dir():
+        if not version:
+            return
+        try:
+            manifests = await self.b.plugin_manifests()
+        except GeoctlError as e:
+            self.add("plugins", "info", f"not checked: {e.message}")
             return
         blocked, count = [], 0
-        for manifest in sorted(plugins.glob("*/manifest.json")):
-            try:
-                doc = json.loads(manifest.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                self.add("plugins", "warning", f"{manifest} does not read as JSON")
+        for plugin, doc in manifests.items():
+            if doc is None:
+                self.add("plugins", "warning", f"plugin {plugin}: its manifest.json does not read as JSON")
                 continue
             count += 1
             need = str(doc.get("webodmMinVersion", "") or "")
             if need and version_gt(need, version):
-                blocked.append(f"{manifest.parent.name} {doc.get('version', '?')} (needs WebODM {need})")
+                blocked.append(f"{plugin} {doc.get('version', '?')} (needs WebODM {need})")
         if blocked:
             self.add(
                 "plugins",

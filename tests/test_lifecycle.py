@@ -1,5 +1,7 @@
 import io
 import json
+import socket
+import sys
 from pathlib import Path
 
 import pytest
@@ -400,3 +402,111 @@ async def test_the_splat_node_s_token_stays_out_of_commands_and_results(engine: 
     result = await engine.backend().start()
     assert TOKEN not in json.dumps(result)
     assert not any(TOKEN in arg for call in engine.runner.calls for arg in call)
+
+
+# --- refusals that come before anything is stopped or taken over ----------------------------------------------------
+
+
+async def test_another_checkout_s_stack_with_the_same_project_name_is_never_touched(engine: Engine) -> None:
+    b = engine.backend()
+    engine.containers += samples.stock_stack(workdir="/srv/elsewhere/webodm")
+    for action in (b.start, b.stop, b.restart, b.down):
+        with pytest.raises(Refused, match="created from /srv/elsewhere/webodm"):
+            await action()
+    assert not engine.runner.ran("docker", "compose") and len(engine.running_services()) == 5
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="making a link needs a permission on Windows")
+async def test_a_checkout_reached_through_a_link_is_the_same_checkout(engine: Engine) -> None:
+    b = engine.backend()
+    link = engine.root / "link"
+    link.symlink_to(engine.webodm_dir)
+    engine.containers += samples.stock_stack(workdir=str(link))
+    assert (await b.stop())["stopped"]
+
+
+@pytest.mark.parametrize("extra", ["docker-compose.ssl.yml", "docker-compose.settings.yml", "my-own.yml"])
+async def test_restart_and_down_refuse_before_stopping_a_stack_whose_options_they_would_drop(
+    engine: Engine, extra: str
+) -> None:
+    b = engine.backend()
+    engine.containers += samples.stock_stack(workdir=str(engine.webodm_dir))
+    for c in engine.containers:
+        c["Config"]["Labels"]["com.docker.compose.project.config_files"] += f",{engine.webodm_dir}/{extra}"
+    for action in (b.restart, b.down):
+        with pytest.raises(Refused, match=extra):
+            await action()
+    assert len(engine.running_services()) == 5 and not engine.runner.ran("docker", "compose")
+
+
+async def test_a_restart_that_could_not_start_again_does_not_stop_webodm(engine: Engine) -> None:
+    b = engine.backend()
+    await b.start()
+    (engine.root / "db").rmdir()
+    with pytest.raises(GeoctlError, match="does not exist"):
+        await b.restart()
+    assert len(engine.running_services()) == 5
+
+
+async def test_a_data_folder_that_may_not_be_read_is_a_plain_error(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = engine.backend()
+
+    def denied(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_dir", denied)
+    with pytest.raises(GeoctlError, match="cannot read .*Permission denied"):
+        await b.check_folders()
+
+
+async def test_a_stack_with_its_data_in_volumes_is_started_with_those_volumes(engine: Engine) -> None:
+    engine.volumes = True
+    b = engine.backend()
+    await b.start()
+    await b.restart()
+    env = engine.runner.envs[engine.runner.calls.index(engine.composed("up")[-1])]
+    assert (env["WO_MEDIA_DIR"], env["WO_DB_DIR"]) == ("appmedia", "dbdata")
+
+
+async def test_start_refuses_when_a_volume_is_gone_instead_of_starting_with_an_empty_one(engine: Engine) -> None:
+    engine.volumes = True
+    b = engine.backend()
+    b.install.db_dir = "dbdata16"
+    with pytest.raises(GeoctlError, match="no Docker volume webodm_dbdata16"):
+        await b.start()
+    assert not engine.composed("up")
+
+
+def test_local_requests_never_go_through_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HTTP_PROXY without NO_PROXY would hand the proxy the splat node's token."""
+    asked: list[object] = []
+
+    def connect(address: object, *args: object, **kwargs: object) -> None:
+        asked.append(address)
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    for name in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.invalid:3128")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    status, _ = docker._http_get("http://127.0.0.1:3100/info", 5, {"Authorization": "Bearer t"})
+    assert status is None and asked == [("127.0.0.1", 3100)]
+
+
+def test_a_file_error_is_a_sentence_not_a_traceback(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = engine.backend()
+    path = tmp_path / "c.toml"
+    config.save(config.Config(path=path, installs={"prod": b.install}))
+
+    async def full(self: object, force: bool = False) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(docker.DockerBackend, "stop", full)
+    out = io.StringIO()
+    code = cli.main(["stop", "--json", "--config", str(path)], runner=engine.runner, out=out, err=io.StringIO())
+    assert code == 1 and "No space left" in json.loads(out.getvalue())["error"]["message"]

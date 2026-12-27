@@ -96,8 +96,8 @@ async def backup(b: DockerBackend, commit: str | None = None) -> dict[str, Any]:
         except OSError as e:
             b.note(f"could not copy .secret_key to {folder}: {e}")
     deleted = []
-    needed = database.recorded_dump(Path(b.install.log_dir) / RECORD)  # a rollback would restore it
-    for old in database.to_prune(folder, b.install.backup_keep, name, needed):
+    needed = database.recorded_dumps(Path(b.install.log_dir) / RECORD)  # a rollback would restore it
+    for old in database.to_prune(folder, b.install.backup_keep, name, *needed):
         old.unlink()
         shutil.rmtree(plugins_folder(old), ignore_errors=True)
         deleted.append(old.name)

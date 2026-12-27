@@ -221,7 +221,12 @@ class Upgrader:
         can_build = await self.can_build_plugins(containers)
         version = self.b.version()
         items = []
-        for pid, manifest in (await self.b.plugin_manifests()).items():
+        try:
+            manifests = await self.b.plugin_manifests()
+        except GeoctlError as e:
+            self.b.note(f"the plugins were not checked: {e.message}")
+            return None
+        for pid, manifest in manifests.items():
             have = str((manifest or {}).get("version", "0"))
             entry = plugin_entry(index, pid, can_build)
             item: dict[str, Any] = {"id": pid, "installed": have}
@@ -284,7 +289,8 @@ class Upgrader:
     async def restore_code_and_images(self, record: dict[str, Any]) -> bool:
         """The commit and the image tags of the record. Edits to files in the checkout that are not committed stay:
         `reset --keep` leaves them, or changes nothing when they are in the way."""
-        await self.git("merge", "--abort")  # of a pull that stopped half way; it says so when there is none
+        for unfinished in ("merge", "rebase"):  # a pull that stopped half way; git says so when there is none
+            await self.git(unfinished, "--abort")
         ok = (await self.git("reset", "-q", "--keep", record["commit"])).ok
         for image in record.get("images", []):
             ok = (await self.b.docker("tag", image["id"], image["ref"])).ok and ok
@@ -353,8 +359,10 @@ class Upgrader:
         database running, then a start: the old code never meets the upgraded schema."""
         b = self.b
         b.note(f"rolling back to commit {record['commit']} and the images before the upgrade")
-        now = b.node_mode(await b.containers())
-        if now != "none" and not (await b.compose(now, "down", "--remove-orphans")).ok:
+        mode = str(record.get("mode")) if record.get("mode") in ("gpu", "cpu") else "cpu"
+        containers = await b.containers()
+        now = b.node_mode(containers)
+        if containers and not (await b.compose(mode if now == "none" else now, "down", "--remove-orphans")).ok:
             b.note("docker compose down failed")
         dump = record.get("backup", "")
         if not await self.restore_code_and_images(record):
@@ -362,9 +370,9 @@ class Upgrader:
                 "rollback_failed",
                 f"could not put back the commit or the image tags: see {self.record_path}; dump: {dump or 'none'}",
             )
-        mode = str(record.get("mode")) if record.get("mode") in ("gpu", "cpu") else "cpu"
+        plugins_left = False
         result: dict[str, Any] = {"rolled_back_to": record["commit"], "dump": dump, "plugins": []}
-        if dump:
+        if dump and not record.get("database_back"):
             try:
                 db = await b.start_db(mode)
                 if not await docker_backup.readable(b, db, Path(dump)):
@@ -380,22 +388,30 @@ class Upgrader:
                     f"the old code and images are back, but the dump could not be restored ({e.message}); only the "
                     "database runs: geoctl rollback again finishes it",
                 ) from None
+            record["database_back"] = True  # from here on, a second run must not replace what is done since
+            try:
+                self.write_record(record)
+            except OSError as e:
+                b.note(f"could not write {self.record_path} ({e}): do not run this rollback again")
+        if dump:
             snapshot = docker_backup.plugins_folder(Path(dump))
             if record.get("plugins_changed") and snapshot.is_dir():
                 b.say(f"putting back the plugins the upgrade changed, from {snapshot}")
                 try:
                     result["plugins"] = await self.restore_plugins(mode, snapshot)
                 except GeoctlError as e:
-                    b.note(f"{e.message}: they stay at their upgraded versions")
+                    plugins_left = True
+                    b.note(f"{e.message}: they stay at their upgraded versions; geoctl rollback again tries once more")
         try:
             await b.start(force=True)
         except GeoctlError as e:
             b.log_action(f"rollback result=failed step=start commit={record['commit']}")
             raise GeoctlError(
-                "rollback_failed", f"the old version did not start ({e.message}); dump: {dump or 'none'}"
+                "rollback_failed", f"the old version and its database are back, but it did not start ({e.message})"
             ) from None
         try:
-            self.record_path.unlink(missing_ok=True)  # done: a second rollback would undo the work done since this one
+            if not plugins_left:
+                self.record_path.unlink(missing_ok=True)  # done: there is nothing left to go back from
         except OSError as e:
             b.note(f"could not delete {self.record_path} ({e}): do not roll back again, it would undo newer work")
         b.log_action(f"rollback result=ok commit={record['commit']} plugins={len(result['plugins'])}")
@@ -407,10 +423,11 @@ class Upgrader:
         dump = Path(str(record.get("backup", "")))
         if not record.get("backup"):
             raise GeoctlError("no_upgrade", "the last upgrade stopped before it changed anything: nothing to roll back")
-        whole = database.looks_like_a_dump(dump)
-        db = (await b.containers()).get("db")
-        if not whole or (db is not None and b.running(db) and not await docker_backup.readable(b, db, dump)):
-            raise GeoctlError("unreadable", f"{dump} is not a readable dump: nothing was changed")
+        if not record.get("database_back"):
+            whole = database.looks_like_a_dump(dump)
+            db = (await b.containers()).get("db")
+            if not whole or (db is not None and b.running(db) and not await docker_backup.readable(b, db, dump)):
+                raise GeoctlError("unreadable", f"{dump} is not a readable dump: nothing was changed")
         if not commit or not (await self.git("cat-file", "-e", commit + "^{commit}")).ok:
             raise GeoctlError("no_commit", f"the checkout has no commit {commit or '?'}: nothing was changed")
         for image in record.get("images", []):
@@ -418,7 +435,7 @@ class Upgrader:
                 raise GeoctlError(
                     "no_image", f"the old image of {image['ref']} is gone from Docker (pruned?): nothing was changed"
                 )
-        edited = set((await self.git("diff", "--name-only", "HEAD")).stdout.split("\n"))
+        edited = set((await self.git("diff", "--name-only", "--ignore-submodules", "HEAD")).stdout.split("\n"))
         differ = set((await self.git("diff", "--name-only", "HEAD", commit)).stdout.split("\n"))
         clash = sorted((edited & differ) - {""})
         if clash:
@@ -436,12 +453,25 @@ class Upgrader:
         containers = await b.require_startable()
         await b.require_idle("rolling back", force)
         await self.check_rollback(record)
-        before = ""
-        if b.running(containers.get("db")):
-            before = await database.back_up_first(lambda: docker_backup.backup(b), force, b.say, b.note)
+        if record.get("database_back"):
+            b.say("the last rollback put the database back already: finishing the rest")
         else:
-            b.note("the database is not running: the work since the upgrade is not backed up")
-        return {**await self.do_rollback(record), "before": before}
+
+            async def back_up() -> dict[str, Any]:
+                if b.running(containers.get("db")):
+                    return await docker_backup.backup(b)
+                now = b.node_mode(containers)
+                mode = "cpu" if now == "none" else now
+                try:
+                    await b.start_db(mode)
+                    return await docker_backup.backup(b)
+                except GeoctlError:
+                    await b.compose(mode, "stop")
+                    raise
+
+            record["before"] = await database.back_up_first(back_up, force, b.say, b.note)
+            self.write_record(record)
+        return {**await self.do_rollback(record), "before": record.get("before", "")}
 
     async def upgrade(self, force: bool = False) -> dict[str, Any]:
         b = self.b
@@ -489,11 +519,15 @@ class Upgrader:
             step = "backup"
             backup = await docker_backup.backup(b, commit=old)
             record["backup"] = backup["file"]
-            # Only now: until there is a new dump to roll back to, the last upgrade's record is the one that counts.
-            self.write_record(record)
+            new = (await self.git("rev-parse", "HEAD")).stdout.strip()
+            changed = new != old or await self.images_changed(record)
+            if changed:  # until then, the last upgrade's record is the one that counts
+                self.write_record(record)
         except BaseException as e:  # an interrupt too: the new code must not wait there for the next start
             back = await self.restore_code_and_images(record)
             b.log_action(f"upgrade result=failed step={step}")
+            if not back:
+                b.note(f"the commit {old} or the image tags could not be put back: do that before the next start")
             if not isinstance(e, GeoctlError | OSError):
                 raise
             state = (
@@ -506,8 +540,6 @@ class Upgrader:
             if isinstance(e, Refused):
                 raise Refused(e.code, f"{why} (during the download); {state}. Run geoctl upgrade again later") from None
             raise GeoctlError(step, f"the {step} failed ({why}); {state}") from None
-        new = (await self.git("rev-parse", "HEAD")).stdout.strip()
-        changed = new != old or await self.images_changed(record)
         result: dict[str, Any] = {"from": old, "to": new, "backup": backup["file"], "webodm_changed": changed}
         if changed:
             b.say("restarting on the new version")

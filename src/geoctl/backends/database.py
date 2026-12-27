@@ -28,13 +28,14 @@ def dumps(folder: Path) -> list[Path]:
     return sorted(p for p in folder.glob("webodm-*.dump") if DUMP_NAME.match(p.name)) if folder.is_dir() else []
 
 
-def recorded_dump(record: Path) -> str:
-    """The name of the dump `rollback` would need, from the last upgrade's record."""
+def recorded_dumps(record: Path) -> list[str]:
+    """The names of the dumps the last upgrade's record needs: the one `rollback` restores, and the one an unfinished
+    rollback made of the work since the upgrade."""
     try:
         doc = json.loads(record.read_text(encoding="utf-8"))
-        return Path(str(doc.get("backup") or doc.get("dump") or "")).name
+        return [Path(str(doc[key])).name for key in ("backup", "dump", "before") if doc.get(key)]
     except (OSError, ValueError, AttributeError):
-        return ""
+        return []
 
 
 def to_prune(folder: Path, keep: int, *needed: str) -> list[Path]:

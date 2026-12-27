@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl.backends.database import dumps
-from geoctl.backends.docker import NODE, SERVICES, DockerBackend, P
+from geoctl.backends.docker import NODE, SERVICES, DockerBackend, P, same_folder
 from geoctl.config import is_volume
 from geoctl.discover import WSL_NOTE, Found, docker_stacks, wsl_hosted
 from geoctl.output import GeoctlError
@@ -179,7 +179,7 @@ class Doctor:
             have = getattr(self.i, key)
             if found and str(found).rstrip("/\\") != str(have).rstrip("/\\"):
                 drift.append(f"{key} is {have} in the settings but {found} in the containers")
-        if stack.location.rstrip("/\\") != self.i.webodm_dir.rstrip("/\\"):
+        if Path(stack.location).exists() and not same_folder(stack.location, self.i.webodm_dir):
             drift.append(f"the containers were created from {stack.location}, not {self.i.webodm_dir}")
         if drift:
             self.add(

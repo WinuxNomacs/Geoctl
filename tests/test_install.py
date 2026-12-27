@@ -4,9 +4,10 @@ import pytest
 
 from geoctl import config
 from geoctl.backends import docker_install
-from geoctl.output import GeoctlError
+from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed
-from tests.fakes import FakeRunner
+from tests import samples
+from tests.fakes import FakeRunner, docker_engine
 
 
 def clone_ok(cmd: tuple[str, ...]) -> Completed:
@@ -17,8 +18,8 @@ def clone_ok(cmd: tuple[str, ...]) -> Completed:
     return Completed(cmd, 0)
 
 
-def runner(clone=clone_ok) -> FakeRunner:  # type: ignore[no-untyped-def]
-    r = FakeRunner()
+def runner(clone=clone_ok, containers=()) -> FakeRunner:  # type: ignore[no-untyped-def]
+    r = docker_engine(FakeRunner(), list(containers))
     r.on("git", "--version", stdout="git version 2.50\n")
     r.on("docker", "info", stdout="abc\n")
     r.on("git", "clone", answer=clone)
@@ -82,3 +83,18 @@ async def test_a_taken_name_is_refused(tmp_path: Path) -> None:
     cfg = config.Config(path=tmp_path / "c.toml", installs={"w": config.Install(name="w")})
     with pytest.raises(GeoctlError, match="exists already"):
         await docker_install.install(runner(), cfg, "w", tmp_path / "webodm")
+
+
+async def test_install_refuses_when_docker_has_a_webodm_of_that_project_name_already(tmp_path: Path) -> None:
+    """Started, it would recreate the other one's containers with new, empty data folders."""
+    r = runner(containers=samples.stock_stack("webodm", "/srv/webodm"))
+    with pytest.raises(Refused, match="from /srv/webodm: geoctl adopt"):
+        await docker_install.install(r, config.Config(path=tmp_path / "c.toml"), "w", tmp_path / "webodm")
+    assert not r.ran("git", "clone") and not (tmp_path / "c.toml").exists()
+
+
+async def test_install_refuses_beside_a_webodm_of_another_project(tmp_path: Path) -> None:
+    r = runner(containers=samples.stock_stack("other", "/srv/other"))
+    with pytest.raises(Refused, match="Only one stock WebODM"):
+        await docker_install.install(r, config.Config(path=tmp_path / "c.toml"), "w", tmp_path / "webodm")
+    assert not r.ran("git", "clone")

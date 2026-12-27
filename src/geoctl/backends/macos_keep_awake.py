@@ -24,7 +24,7 @@ from typing import Any
 from xml.parsers.expat import ExpatError
 
 from geoctl import config
-from geoctl.backends.native import DB_NAME
+from geoctl.backends.database import DB_NAME
 from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.output import GeoctlError
 

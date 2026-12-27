@@ -6,8 +6,9 @@ import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
+from geoctl.backends import database
 from geoctl.backends.macos_keep_awake import KeepAwake
-from geoctl.backends.native import DUMP_GLOB, NativeBackend
+from geoctl.backends.native import NativeBackend
 from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
 from geoctl.doctor import LOW_DISK_SHARE, OLD_BACKUP_DAYS, Finding, _size
@@ -107,7 +108,7 @@ class NativeDoctor:
             self.add("backups", "warning", "no backup_dir in the settings: backup and upgrade refuse", "geoctl adopt")
             return
         folder = Path(self.i.backup_dir)
-        dumps = sorted(folder.glob(DUMP_GLOB)) if folder.is_dir() else []
+        dumps = database.dumps(folder)
         if not dumps:
             self.add("backups", "warning", f"no database backup in {folder}", "geoctl backup (WebODM must run)")
             return

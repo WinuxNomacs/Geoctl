@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from geoctl.config import Install
+from geoctl.config import Install, is_volume
 from geoctl.discover import WSL_NOTE, wsl_hosted
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
@@ -43,21 +43,42 @@ print("BUSY", Task.objects.filter(Q(status__in=[s.QUEUED, s.RUNNING]) | Q(pendin
 
 GPU_FILE = "docker-compose.nodeodx.gpu.nvidia.yml"
 CPU_FILE = "docker-compose.nodeodx.yml"
-# Compose files upstream's webodm.sh adds for options Geoctl does not handle yet (their settings live only in the
-# environment of the shell that started them, so they cannot be read back from the containers).
-UNSUPPORTED_FILES = (
-    "docker-compose.dev.yml",
-    "docker-compose.ssl.yml",
-    "docker-compose.ssl-manual.yml",
-    "docker-compose.settings.yml",
-    "docker-compose.worker-memory.yml",
-    "docker-compose.worker-cpu.yml",
-    "docker-compose.ipv6.yml",
-    "docker-compose.nodeodx.volume.yml",
-)
+# The Compose files Geoctl starts WebODM with. Upstream's webodm.sh adds others for options Geoctl does not handle yet
+# (SSL, a settings file, worker memory...; their settings live only in the environment of the shell that started them,
+# so they cannot be read back from the containers), and people add their own.
+KNOWN_FILES = ("docker-compose.yml", GPU_FILE, CPU_FILE)
 # `docker compose up` may pull images first: a long deadline, not none.
 COMPOSE_UP_TIMEOUT = 3600
 COMPOSE_TIMEOUT = 600
+
+
+# Prints each installed plugin's manifest (null when it does not read), run in webapp when the media is in a volume.
+MANIFESTS_PY = """import glob, json, os, sys
+found = {}
+for path in sorted(glob.glob(os.path.join(sys.argv[1], "*", "manifest.json"))):
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        doc = None
+    found[os.path.basename(os.path.dirname(path))] = doc if isinstance(doc, dict) else None
+print("GEOCTL-PLUGINS " + json.dumps(found))"""
+PLUGINS_IN_WEBAPP = "/webodm/app/media/plugins"
+
+
+def unsupported_files(config_files: list[str]) -> list[str]:
+    """Those of a stack's Compose files that Geoctl would start it without."""
+    names = [re.split(r"[\\/]", f)[-1] for f in config_files if f]
+    return [n for n in names if n not in KNOWN_FILES]
+
+
+def same_folder(a: str, b: str) -> bool:
+    if a.rstrip("/\\") == b.rstrip("/\\"):
+        return True
+    try:
+        return Path(a).samefile(b)  # through links, and whatever the case on a disk that ignores it
+    except OSError:
+        return False
 
 
 @dataclass
@@ -86,10 +107,12 @@ def _env_file(path: Path) -> dict[str, str]:
 
 
 def _http_get(url: str, timeout: float, headers: dict[str, str] | None = None) -> tuple[int | None, str]:
-    """The HTTP status and body; (None, reason) when nothing answers. Only local URLs are asked here."""
+    """The HTTP status and body; (None, reason) when nothing answers. Only local URLs are asked here, and
+    never through a proxy: HTTP_PROXY would hand it these requests, the splat node's token with them."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url, headers=headers or {})  # noqa: S310 (http to localhost only)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+        with direct.open(request, timeout=timeout) as response:
             return int(response.status), response.read(1 << 20).decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, ""
@@ -169,6 +192,22 @@ class DockerBackend:
         """The install's containers by Compose service."""
         found = await self.inspect(f"label={P}project={self.project}")
         return {c["Config"]["Labels"].get(P + "service", ""): c for c in found}
+
+    async def own_containers(self) -> dict[str, dict[str, Any]]:
+        """The install's containers, for a command that changes something. Compose knows a stack by its project's name
+        only, and two checkouts in folders of the same name have the same one: this one's files would take over the
+        other's containers."""
+        containers = await self.containers()
+        for c in containers.values():
+            folder = c["Config"]["Labels"].get(P + "project.working_dir", "")
+            if folder and not same_folder(folder, self.install.webodm_dir):
+                raise Refused(
+                    "other_stack",
+                    f"the containers of Compose project {self.project} were created from {folder}, not from this "
+                    f"install's {self.install.webodm_dir}: Geoctl does not touch them. If this is the same WebODM, "
+                    "moved, see geoctl doctor",
+                )
+        return containers
 
     @staticmethod
     def running(c: dict[str, Any] | None) -> bool:
@@ -289,6 +328,30 @@ class DockerBackend:
         except (OSError, json.JSONDecodeError):
             return ""
         return str(doc.get("version", ""))
+
+    async def plugin_manifests(self) -> dict[str, dict[str, Any] | None]:
+        """The manifest of each plugin in the media folder (WebODM's own are elsewhere); None for one that does not
+        read."""
+        found: dict[str, dict[str, Any] | None] = {}
+        if not is_volume(self.install.media_dir):
+            for path in sorted((Path(self.install.media_dir) / "plugins").glob("*/manifest.json")):
+                try:
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    doc = None
+                found[path.parent.name] = doc if isinstance(doc, dict) else None
+            return found
+        webapp = (await self.containers()).get("webapp")
+        if webapp is None or not self.running(webapp):
+            raise GeoctlError(
+                "not_running", "the plugins are in a Docker volume, read through webapp: geoctl start first"
+            )
+        done = await self.docker("exec", webapp["Id"], "python", "-c", MANIFESTS_PY, PLUGINS_IN_WEBAPP, timeout=60)
+        m = re.search(r"^GEOCTL-PLUGINS (\{.*\})\r?$", done.stdout, re.M) if done.ok else None
+        if not m:
+            raise GeoctlError("plugins", f"could not list the plugins in webapp: {done.stderr.strip()}")
+        found.update(json.loads(m.group(1)))
+        return found
 
     async def commit(self) -> str:
         done = await self.runner.run(
@@ -487,22 +550,41 @@ class DockerBackend:
         if await asyncio.to_thread(_listening, port):
             raise Refused("port", f"something already listens on port {port}")
 
-    def check_folders(self) -> None:
+    async def check_folders(self) -> None:
         for d in (self.install.media_dir, self.install.db_dir):
-            if not d or not Path(d).is_dir():
+            if is_volume(d):
+                name = f"{self.project}_{d}"
+                if not (await self.docker("volume", "inspect", name)).ok:
+                    raise GeoctlError("no_volume", f"no Docker volume {name}: Compose would start with an empty one")
+                continue
+            try:
+                there = bool(d) and Path(d).is_dir()
+            except OSError as e:  # Docker's own folders are root's
+                raise GeoctlError("no_folder", f"cannot read {d}: {e.strerror or e}") from None
+            if not there:
                 raise GeoctlError("no_folder", f"{d or '(a data folder)'} does not exist: run geoctl install")
 
     def check_compose_files(self, containers: dict[str, dict[str, Any]]) -> None:
-        """An adopted stack started with options Geoctl cannot repeat is not restarted without them."""
+        """An adopted stack started with options Geoctl cannot repeat is not restarted, or removed, without them."""
         c = containers.get("webapp")
-        files = (c["Config"]["Labels"].get(P + "project.config_files", "") if c else "").replace("\\", "/")
-        used = [f for f in UNSUPPORTED_FILES if "/" + f in files or files.startswith(f)]
+        files = c["Config"]["Labels"].get(P + "project.config_files", "") if c else ""
+        used = unsupported_files(files.split(","))
         if used:
             raise Refused(
                 "options",
                 f"this stack was started with {', '.join(used)}: Geoctl does not handle those "
-                "options yet, and starting it would drop them",
+                "options yet, and would drop them. Use webodm.sh for it",
             )
+
+    async def require_startable(self) -> dict[str, dict[str, Any]]:
+        """Everything that would refuse a start, asked before anything is stopped: a command that stops WebODM to start
+        it again must not find out in between. The install's containers."""
+        await self.check_names()
+        await self.check_port()
+        await self.check_folders()
+        containers = await self.own_containers()
+        self.check_compose_files(containers)
+        return containers
 
     async def decide_mode(self, flag: str | None) -> tuple[str, str, str]:
         """(mode, how, reason): from --gpu/--cpu, then the settings' gpu, then what this host has."""
@@ -554,11 +636,7 @@ class DockerBackend:
     async def start(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
         self.require_checkout()
         await self.require_docker()
-        await self.check_names()
-        await self.check_port()
-        self.check_folders()
-        containers = await self.containers()
-        self.check_compose_files(containers)
+        containers = await self.require_startable()
         mode, how, reason = await self.decide_mode(flag)
         self.say(f"GPU mode: {mode} ({reason})")
         current = self.node_mode(containers)
@@ -662,7 +740,7 @@ class DockerBackend:
     async def stop(self, force: bool = False) -> dict[str, Any]:
         self.require_checkout()
         await self.require_docker()
-        containers = await self.containers()
+        containers = await self.own_containers()
         mode = self.node_mode(containers)
         node = await self.splatnode()
         if mode == "none" and not self.running(node):
@@ -683,7 +761,9 @@ class DockerBackend:
     async def down(self, force: bool = False) -> dict[str, Any]:
         self.require_checkout()
         await self.require_docker()
-        mode = self.node_mode(await self.containers())
+        containers = await self.own_containers()
+        self.check_compose_files(containers)
+        mode = self.node_mode(containers)
         if mode == "none":
             mode, _, _ = await self.decide_mode(None)
         await self.require_idle("removing WebODM's containers", force)
@@ -699,5 +779,8 @@ class DockerBackend:
         return {"removed": True, "mode": mode}
 
     async def restart(self, flag: str | None = None, force: bool = False) -> dict[str, Any]:
+        self.require_checkout()
+        await self.require_docker()
+        await self.require_startable()
         await self.stop(force)
         return await self.start(flag, force)

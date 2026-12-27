@@ -350,3 +350,23 @@ async def test_a_second_upgrade_keeps_only_the_version_before_it(up: Upgrades) -
     await up.b.upgrade()
     assert NativeMacBackend.identity(up.kept) == ("4.2.0", "190")
     assert sorted(p.name for p in up.folder.iterdir()) == sorted([KEPT_NAME, "WebODM.app"])
+
+
+async def test_a_rollback_first_dumps_the_work_since_the_upgrade_and_prunes_neither_its_dump_nor_its_copy(
+    up: Upgrades,
+) -> None:
+    up.b.install.backup_keep = 1
+    upgraded = await up.b.upgrade()
+    r = await up.b.rollback()
+    assert Path(r["before"]).exists() and r["before"] != upgraded["backup"] and up.untouched()
+    assert Path(upgraded["backup"]).exists() and Path(upgraded["db_copy"]).is_dir()
+
+
+async def test_a_rollback_whose_backup_first_fails_changes_nothing_unless_forced(up: Upgrades) -> None:
+    await up.b.upgrade()
+    up.mac.r.on(str(up.mac.app / "apps/pgsql18/bin/pg_dump"), returncode=1, stderr="no space")
+    with pytest.raises(GeoctlError, match="nothing was changed. --force"):
+        await up.b.rollback()
+    assert up.installed()[0] == "4.2.0" and up.mac.procs and up.rows() == "migrated by 190"
+    await up.b.rollback(force=True)
+    assert up.untouched()

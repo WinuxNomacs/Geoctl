@@ -20,6 +20,7 @@ from geoctl.config import Install
 from geoctl.runner import Completed
 from tests import samples
 from tests.fakes import FakeRunner, docker_engine
+from tests.postgres import Databases
 
 TOKEN = "splat-token-value"  # noqa: S105 (made up)
 
@@ -61,6 +62,9 @@ class Engine:
     db_bytes: int = 5_000_000
     pg_dump_fails: bool = False
     pg_restore_fails: bool = False
+    db: Databases = field(default_factory=Databases)
+    # The media and the database are in Compose volumes, as in a stock install, not in folders.
+    volumes: bool = False
     restored: list[bytes] = field(default_factory=list)
     # The stack's running services at each restore of a dump (a rollback restores with only db up).
     running_at_restore: list[list[str]] = field(default_factory=list)
@@ -116,6 +120,8 @@ class Engine:
         r.on("docker", "exec", answer=self.exec)
         r.on("docker", "start", answer=self.start_splat)
         r.on("docker", "stop", answer=self.stop_splat)
+        there = {"webodm_appmedia", "webodm_dbdata"} if self.volumes else set()
+        r.on("docker", "volume", "inspect", answer=lambda c: Completed(c, 0 if c[3] in there else 1))
 
     def host_nvidia_smi(self, cmd: tuple[str, ...]) -> Completed:
         if not self.host_gpu:
@@ -195,13 +201,16 @@ class Engine:
                 t.add(self.root / "media" / "plugins" / args[-1], arcname=args[-1])
             return Completed(cmd, 0)
         if program == "psql":
-            return Completed(cmd, 0, f"{self.db_bytes}\n" if "-tAc" in cmd else "")
+            if "pg_database_size" in cmd[-1]:
+                return Completed(cmd, 0, f"{self.db_bytes}\n")
+            return self.db.psql(cmd)
         if program == "pg_dump":
             if self.pg_dump_fails:
                 return Completed(cmd, 1, "", "pg_dump: error: connection failed")
             out = self.runner.files[-1][1]
             assert out is not None
-            out.write_bytes(b"PGDMP fake dump")
+            assert self.db.live is not None
+            out.write_bytes(self.db.live)
             return Completed(cmd, 0)
         if program == "pg_restore":
             data = (self.runner.files[-1][0] or Path("/nonexistent")).read_bytes()
@@ -210,9 +219,16 @@ class Engine:
             if "--list" not in cmd:
                 if self.pg_restore_fails:
                     return Completed(cmd, 1, "", "pg_restore: error: could not execute query")
+                loaded = self.db.load(cmd, data)
+                if not loaded.ok:
+                    return loaded
                 self.restored.append(data)
                 self.running_at_restore.append(self.running_services())
             return Completed(cmd, 0)
+        if program == "python" and args[2] == "-c":  # a script on the media folder, run here for real
+            media = args[4].replace("/webodm/app/media", str(self.root / "media"))
+            done = subprocess.run([sys.executable, "-c", args[3], media], capture_output=True, text=True, check=False)  # noqa: S603
+            return Completed(cmd, done.returncode, done.stdout, done.stderr)
         if program == "nvidia-smi":
             works = self.gpu_in_node[min(self.gpu_starts, len(self.gpu_in_node)) - 1] if self.gpu_starts else True
             if not works:
@@ -263,8 +279,8 @@ class Engine:
             name="prod",
             webodm_dir=str(self.webodm_dir),
             project="webodm",
-            media_dir=str(self.root / "media"),
-            db_dir=str(self.root / "db"),
+            media_dir="appmedia" if self.volumes else str(self.root / "media"),
+            db_dir="dbdata" if self.volumes else str(self.root / "db"),
             log_dir=str(self.root / "logs"),
             backup_dir=str(self.root / "backups"),
             splatnode_dir=str(self.splat_dir) if self.splat else "",

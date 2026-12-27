@@ -53,8 +53,8 @@ Geoctl refuses to interrupt a running task whoever asks. The rest is the agent's
 | Command | What it does |
 |---|---|
 | `geoctl discover` | Finds the WebODM installs on this machine, whoever made them, and says which Geoctl manages (read-only) |
-| `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install |
-| `geoctl install <folder> [--name N] [--data-dir D] [--port P]` | Installs a new Docker WebODM: clones WebODM into the folder (or reuses a checkout already there), makes its data folders (by default `<folder>-data/`: `media`, `db`, `backups`, `logs`) and writes Geoctl's settings; `geoctl start` then runs it. Needs git and a running Docker |
+| `geoctl adopt <id or folder> [--name N] [--backup-dir D] [--log-dir D]` | Manages an install `discover` found: writes Geoctl's settings for it from what was found, and changes nothing in the install. Refused for a stack run with options Geoctl would drop (below) |
+| `geoctl install <folder> [--name N] [--data-dir D] [--port P]` | Installs a new Docker WebODM: clones WebODM into the folder (or reuses a checkout already there), makes its data folders (by default `<folder>-data/`: `media`, `db`, `backups`, `logs`) and writes Geoctl's settings; `geoctl start` then runs it. Needs git and a running Docker. Refused when Docker has a WebODM already |
 | `geoctl install --native [--name N] [--app-dir D]` | On a Mac: installs WebODM's own macOS app from its latest release (see below) |
 | `geoctl keep-awake install\|status\|uninstall` | On a Mac: keeps it awake while WebODM's macOS app processes (see below) |
 | `geoctl installs` | Lists the installs Geoctl manages |
@@ -62,11 +62,11 @@ Geoctl refuses to interrupt a running task whoever asks. The rest is the agent's
 | `geoctl start [--gpu\|--cpu] [--force]` | Starts WebODM: the GPU node when this host has an NVIDIA GPU that Docker can use (one retry, then the CPU node, with the reason recorded), then the splat node |
 | `geoctl stop [--force]`, `geoctl restart [--gpu\|--cpu] [--force]` | Stops (or stops and starts) WebODM and the splat node |
 | `geoctl down [--force]` | Removes WebODM's containers; its data stays |
-| `geoctl backup` | Dumps the database (`pg_dump`, checked with `pg_restore --list`) into the install's backup folder, owner-only, with a copy of WebODM's `.secret_key`; keeps the newest `backup_keep` (5). WebODM must run |
-| `geoctl restore <dump> [--force]` | Replaces the database with a dump: stops the server and worker, restores, starts them. Refused while something is processing |
+| `geoctl backup` | Dumps the database (`pg_dump`, checked with `pg_restore --list`) into the install's backup folder, owner-only, with a copy of WebODM's `.secret_key`; keeps the newest `backup_keep` (5), and always the one a rollback needs; a file you named yourself is never deleted. Each install needs a backup folder of its own. WebODM must run |
+| `geoctl restore <dump> [--force]` | Replaces the database with a dump: stops the server and worker, loads the dump beside the live database, swaps the two, starts them. If the dump does not load, the live database stays as it was. Refused while something is processing |
 | `geoctl check` | What is newer: WebODM's commits on `master`, its images, the installed plugins (in WebODM's plugin index, and whether this WebODM can run them), the splat node's image |
 | `geoctl upgrade [--force]` | Backs up, then upgrades WebODM (`git pull` and new images, as upstream's `webodm.sh update`), then its plugins (each copied first, next to the dump), then the splat node; a new version that does not start is rolled back. Refused while something is processing, and when WebODM's database image changes (a Postgres upgrade needs its own plan) |
-| `geoctl rollback [--force]` | Goes back to before the last upgrade: the commit, the images, the database dump (restored with only the database running, before the old code starts) and the plugins the upgrade changed |
+| `geoctl rollback [--force]` | Goes back to before the last upgrade: the commit, the images, the database dump (restored with only the database running, before the old code starts) and the plugins the upgrade changed. It first checks that all of these are there, and dumps the database as it is now; it can be done once per upgrade. Edits you made to files in the checkout are kept, by an upgrade too |
 | `geoctl plugin install <id or zip> [--sha256 H]` | Installs or updates a plugin from WebODM's plugin index or a release zip, as WebODM's Install Plugins page does, after a backup; then restarts once (a new plugin's pages answer only after a restart) |
 | `geoctl splatnode install\|upgrade\|status\|connect\|uninstall [options]` | Runs SplatMe's own `splatnode.sh`, from the release of the installed SplatMe, for this install. It needs bash (on Windows: Git Bash or WSL). The node's token is masked in what it prints |
 | `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing. A finding with a safe remedy names its fix id |
@@ -100,7 +100,8 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
 - `stop`, `restart`: refused while something is processing; the database is stopped cleanly with the app's own
   `pg_ctl`, then the app and its children are ended by the app's PID (the app has no stop command of its own).
 - `backup`: `pg_dump` with the app's own tools while it runs, with copies of its `.creds.json` and `secret_key.py`,
-  owner-only. `restore`: the app stopped, the database alone started, the dump loaded, then the app started again.
+  owner-only. `restore`: the app stopped, the database alone started, the dump loaded beside the
+  live database and swapped with it, then the app started again.
 - `doctor`: read-only: whether it runs and answers, headless mode (a warning: it serves the whole network), what is
   processing, free disk, the backups, an uninstaller that would delete the database, and the app's leftover
   `db-backup-9.6` copy from its Postgres upgrade (Geoctl leaves it).
@@ -112,8 +113,8 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
   its stopped database folder beside the dump (`<dump>.db`), runs the installer silently (Windows asks once for
   administrator rights), puts the database copy back if the installer changed it, and starts the app, which migrates
   the database. The installer's log is `<dump>.install.log`.
-- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start. A
-  database copy is pruned with its dump.
+- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start. When
+  WebODM runs, the database is dumped first. A database copy is pruned with its dump.
 
 The app's credentials are read from its `data\.creds.json` and passed to its tools in their environment; Geoctl never
 prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier
@@ -149,7 +150,7 @@ Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple 
   `.geoctl-previous-WebODM.app` (1.5 GB) until the next upgrade. An app that cannot be replaced is started again as
   it was; macOS may ask to allow your terminal in System Settings > Privacy & Security > App Management.
 - `rollback`: the kept app and the database copy put back, without a download. Work done in WebODM since the upgrade is
-  not in that copy. A rollback that was cut off is finished by running it again.
+  not in that copy: when WebODM runs, the database is dumped first. A rollback that was cut off is finished by running it again.
 
 ## What `discover` finds
 

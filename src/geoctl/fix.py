@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl import config
-from geoctl.backends import docker_backup
+from geoctl.backends import database, docker_backup
 from geoctl.backends.docker import DockerBackend
 from geoctl.backends.docker_upgrade import Upgrader
 from geoctl.discover import Found, docker_stacks
@@ -54,8 +54,10 @@ class Fixer:
 
     def doomed_dumps(self) -> list[str]:
         """The dumps a new backup would prune, keeping the newest backup_keep with it."""
-        existing = docker_backup.dumps(Path(self.i.backup_dir)) if self.i.backup_dir else []
-        return [d.name for d in existing[: max(0, len(existing) + 1 - self.i.backup_keep)]]
+        if not self.i.backup_dir:
+            return []
+        needed = database.recorded_dump(Path(self.i.log_dir) / docker_backup.RECORD)
+        return [d.name for d in database.to_prune(Path(self.i.backup_dir), self.i.backup_keep - 1, needed)]
 
     async def plan(self, fix_id: str) -> list[str]:
         url = self.b.url

@@ -35,7 +35,7 @@ def test_adopting_a_stack_writes_its_settings_from_what_was_found(cfg_path: Path
         8000,
         "auto",
         "/srv/splatnode",
-        "/b",
+        str(Path("/b").resolve()),  # on Windows, with its drive
     )
     state = cfg_path.parent / ("home/Library/Application Support" if sys.platform == "darwin" else "state")
     assert Path(install.log_dir) == state / "geoctl" / "prod" / "logs"

@@ -16,7 +16,8 @@ of gigabytes for a few projects is common, so choose a disk with room.
 
 ## Docker
 
-Needs git and a running Docker. Only one standard WebODM can run on a Docker engine, because its container names are fixed.
+Needs git and a running Docker. Only one standard WebODM can run on a Docker engine, because its container names are fixed: `install`
+refuses when there is one already. Adopt that one, or ask the user which they want.
 
 ```
 geoctl install <folder> --name <name> --data-dir <folder for data>

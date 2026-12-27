@@ -19,6 +19,8 @@ What to expect:
 
 - **Docker:** it follows WebODM's `master` branch, as WebODM's own update does, so it can be newer than the last release. If the new version does
   not start, Geoctl puts the old one back by itself (`upgrade_failed`): report it and do not try again at once.
+- **Edited files** in WebODM's folder are kept by an upgrade. If they stand in its way, the download fails and nothing changes: show the user
+  which files doctor names.
 - **Refused with `db_image_change`:** the new WebODM needs a newer Postgres, which Geoctl does not convert. Nothing was changed. Do not
   delete the database folder or pull images by hand: tell the user to follow WebODM's own notes for that upgrade.
 - **Windows app:** Windows asks once for administrator rights, so the user must be at the screen. If the new version does not start,
@@ -34,4 +36,10 @@ What to expect:
 upgrade are lost from the database**, so ask first, with the date of the upgrade. It is for a new version that does not work, not for a
 plugin problem or a failed task.
 
-If a rollback was cut off, or stopped with an error, read the message: it says whether to run it again or to restore the dump.
+- It first checks that the old version and its dump are there, then dumps the database as it is now and prints where that dump is. Tell the
+  user: the work since the upgrade is lost from WebODM, but not from the disk.
+- If that dump cannot be made, it stops and offers `--force`, which loses that work for good: only with the user's yes to exactly that.
+- An upgrade can be rolled back once. After that there is "no upgrade to roll back".
+- If it was cut off, or stopped with an error, read the message: it says whether anything changed. Running it again finishes it.
+- **Refused with `edited`:** the user changed files of WebODM's code that the old version has otherwise. The changes are theirs: show the
+  names and let them decide.

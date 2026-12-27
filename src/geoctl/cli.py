@@ -393,7 +393,17 @@ def native_check_lines(c: dict[str, Any]) -> list[str]:
     if w["status"] == "unknown":
         return [f"WebODM {w['version']}: could not check ({w['detail']})"]
     if w["status"] == "update":
-        return [f"WebODM: {w['version']} -> {w['latest']} (the release's Windows installer): geoctl upgrade applies it"]
+        return [f"WebODM: {w['version']} -> {w['latest']}: geoctl upgrade applies it"]
+    if w["status"] == "rebuilt":
+        return [
+            f"WebODM: {w['version']} was released again under the same number (build {w['build']} is installed): "
+            "geoctl upgrade applies it"
+        ]
+    if w["status"] == "unknown_build":
+        return [
+            f"WebODM: {w['version']} is the latest version, but whether build {w['build']} is its latest build "
+            "is not known: geoctl upgrade compares them, and upgrades only if they differ"
+        ]
     return [f"WebODM: up to date ({w['version']}, the latest release)"]
 
 
@@ -406,12 +416,18 @@ async def cmd_check(ctx: Context) -> Result:
     return Result(data=c, lines=check_lines(c))
 
 
+def upgraded_from_to(u: dict[str, Any]) -> str:
+    if u["from"] == u["to"]:  # the same version, built again
+        return f"{u['from']} (build {u['from_build']}) -> build {u['to_build']}"
+    return f"{u['from']} -> {u['to']}"
+
+
 async def cmd_upgrade(ctx: Context) -> Result:
     native = ctx.native()
     if native is not None:
         nu = await native.upgrade(ctx.args.force)
         lines = (
-            [f"WebODM: {nu['from']} -> {nu['to']}", f"upgrade done (backup: {nu['backup']})"]
+            [f"WebODM: {upgraded_from_to(nu)}", f"upgrade done (backup: {nu['backup']})"]
             if nu["changed"]
             else [f"WebODM {nu['from']} is already the latest release"]
         )

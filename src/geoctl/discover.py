@@ -263,6 +263,8 @@ async def native_macos(runner: Runner, timeout: float = 20, folders: list[Path] 
     found: list[Found] = []
     for folder in macos_folders() if folders is None else folders:
         for bundle in sorted(folder.glob("*.app")):
+            if bundle.name.startswith("."):
+                continue  # one Geoctl keeps for a rollback, or was putting in place
             try:
                 info = plistlib.loads((bundle / "Contents" / "Info.plist").read_bytes())
             except (OSError, ValueError, plistlib.InvalidFileException):

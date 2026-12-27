@@ -1,4 +1,5 @@
 """`geoctl install --native`: WebODM's macOS app, from the latest release's WebODM.dmg into an Applications folder.
+`geoctl upgrade` checks and copies a new app with the same steps.
 
 Nothing is put in place before it is checked: the image's SHA-256 against the release's, then, in the mounted image, the
 app's signature (its developer's team) and Apple's notarization, then the copy's signature. The copy is made beside its
@@ -21,12 +22,12 @@ from typing import Any
 from geoctl import adopt, discover, net
 from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.config import Config, save
+from geoctl.doctor import version_gt
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Runner
 
 MIN_MACOS = 14  # LSMinimumSystemVersion of the 4.1.2 app
 NEEDED_BYTES = 5 * 1000**3  # the image (0.5 GB) and the app (1.5 GB), with room to work
-COPY_NAME = ".geoctl-new-WebODM.app"
 
 
 @asynccontextmanager
@@ -60,6 +61,9 @@ async def check_app(b: NativeMacBackend, bundle: Path, version: str) -> None:
         raise GeoctlError(
             "wrong_version", f"the app in the image is {info.get('CFBundleShortVersionString')}, not {version}"
         )
+    needs, has = str(info.get("LSMinimumSystemVersion") or ""), host.mac_ver()[0]
+    if needs and has and version_gt(needs, has):
+        raise Refused("old_macos", f"WebODM {version} needs macOS {needs} or later (this is {has})")
     wrong = await b.signature(bundle)
     if wrong:
         raise GeoctlError("signature", f"the app in the image is not signed by WebODM's developer: {wrong}")
@@ -68,27 +72,45 @@ async def check_app(b: NativeMacBackend, bundle: Path, version: str) -> None:
         raise GeoctlError("notarization", f"macOS does not accept the app: {(said.stderr or said.stdout).strip()}")
 
 
+async def copy_app(b: NativeMacBackend, source: Path, copy: Path) -> None:
+    """A checked copy of the image's app at `copy`, or nothing there."""
+    shutil.rmtree(copy, ignore_errors=True)  # left by a run that was cut off
+    whole = False
+    try:
+        done = await b.runner.run(["/usr/bin/ditto", str(source), str(copy)], timeout=900)
+        if not done.ok:
+            raise GeoctlError("copy", f"could not copy the app to {copy.parent}: {done.stderr.strip()}")
+        wrong = await b.signature(copy)
+        if wrong:
+            raise GeoctlError("copy", f"the copied app does not verify: {wrong}")
+        whole = True
+    finally:
+        if not whole:
+            shutil.rmtree(copy, ignore_errors=True)
+
+
 async def place_app(b: NativeMacBackend, dmg: Path, version: str, dest: Path) -> None:
     """The image's app at `dest`, which must not exist yet."""
-    copy = dest.parent / COPY_NAME
     async with mounted(b.runner, dmg) as image:
         source = image / b.APP
         b.say("checking the app's signature and notarization")
         await check_app(b, source, version)
         b.say(f"copying it to {dest}")
-        shutil.rmtree(copy, ignore_errors=True)  # left by an install that was cut off
+        await copy_app(b, source, b.fresh)
         try:
-            done = await b.runner.run(["/usr/bin/ditto", str(source), str(copy)], timeout=900)
-            if not done.ok:
-                raise GeoctlError("copy", f"could not copy the app to {dest.parent}: {done.stderr.strip()}")
-            wrong = await b.signature(copy)
-            if wrong:
-                raise GeoctlError("copy", f"the copied app does not verify: {wrong}")
             if dest.exists():
                 raise Refused("exists", f"{dest} appeared meanwhile: nothing was replaced")
-            copy.rename(dest)
+            b.fresh.rename(dest)
         finally:
-            shutil.rmtree(copy, ignore_errors=True)
+            shutil.rmtree(b.fresh, ignore_errors=True)
+
+
+def check_folder(folder: Path) -> None:
+    if not folder.is_dir() or not os.access(folder, os.W_OK):
+        raise Refused("no_access", f"{folder} is not a folder this user can write to: choose one with --app-dir")
+    free = shutil.disk_usage(folder).free
+    if free < NEEDED_BYTES:
+        raise Refused("disk", f"{folder} has {free / 1000**3:.1f} GB free: {NEEDED_BYTES // 1000**3} GB are needed")
 
 
 def check_host(folder: Path, platform: str, machine: str, macos: str) -> None:
@@ -100,11 +122,7 @@ def check_host(folder: Path, platform: str, machine: str, macos: str) -> None:
         raise Refused("needs_apple_silicon", f"WebODM's macOS app runs on Apple Silicon only (this Mac is {machine})")
     if int(macos.split(".")[0] or 0) < MIN_MACOS:
         raise Refused("old_macos", f"WebODM's macOS app needs macOS {MIN_MACOS} or later (this is {macos})")
-    if not folder.is_dir() or not os.access(folder, os.W_OK):
-        raise Refused("no_access", f"{folder} is not a folder this user can write to: choose one with --app-dir")
-    free = shutil.disk_usage(folder).free
-    if free < NEEDED_BYTES:
-        raise Refused("disk", f"{folder} has {free / 1000**3:.1f} GB free: the install needs {NEEDED_BYTES // 1000**3}")
+    check_folder(folder)
 
 
 async def install(
@@ -135,6 +153,7 @@ async def install(
     await place_app(b, dmg, release["version"], dest)
     cfg.installs[name] = entry
     save(cfg)
+    b.remember_build(dest, release["sha256"])
     dmg.unlink(missing_ok=True)  # checked and placed: 0.5 GB nothing needs any more
     had_data = (b.data / "db").exists()
     b.log_action(f"install result=ok version={release['version']} at={dest}")

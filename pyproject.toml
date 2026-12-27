@@ -17,6 +17,7 @@ classifiers = [
 
 [project.urls]
 Source = "https://github.com/WinuxNomacs/Geoctl"
+Changelog = "https://github.com/WinuxNomacs/Geoctl/blob/main/CHANGELOG.md"
 
 [project.scripts]
 geoctl = "geoctl.cli:main"

@@ -187,7 +187,7 @@ uv run ruff check
 uv run mypy
 ```
 
-To release, set the version in `pyproject.toml` and `.claude-plugin/plugin.json`, and push the tag `v<version>`: the release workflow
+To release, set the version in `pyproject.toml` and `.claude-plugin/plugin.json`, describe it in `CHANGELOG.md`, and push the tag `v<version>`: the release workflow
 runs the tests on the three systems, checks the tag against the version, and publishes to PyPI.
 
 ## Licence

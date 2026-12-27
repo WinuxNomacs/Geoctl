@@ -35,8 +35,8 @@ the command doctor suggests.
   user which of the two should run.
 - **Refused with `options`:** this WebODM runs with settings Geoctl does not know (SSL, worker limits, the user's own Compose file) and
   would drop. It stays with `webodm.sh`: say so, and do not remove those settings to make Geoctl accept it.
-- **Refused with `other_stack`:** the running containers belong to a WebODM in another folder. If the user moved this one, `readopt` is
-  the fix; if there are two, Geoctl leaves the other alone, and so do you.
+- **Refused with `other_stack`:** the running containers belong to a WebODM in another folder, or with other data. Show the user both
+  folders and ask which one they mean: Geoctl leaves the other alone, and so do you.
 - **"Cannot tell whether WebODM is processing" (`busy_unknown`):** WebODM did not answer the question. Look at the logs, and ask the user
   whether a task is running, before you talk about `--force`.
 - **CPU although there is an NVIDIA GPU:** `geoctl status` gives the reason. Once can be chance: `gpu-restart`. Twice: look at the

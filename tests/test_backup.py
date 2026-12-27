@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 from pathlib import Path
@@ -113,8 +114,7 @@ async def test_a_restore_stops_the_server_restores_and_starts_it_again(
     stops = [c[2] for c in e.runner.calls if c[:2] == ("docker", "stop")]
     starts = [c[2] for c in e.runner.calls if c[:2] == ("docker", "start")]
     assert set(stops) == {"webapp-id", "worker-id"} and set(starts) >= {"webapp-id", "worker-id"}
-    drop = next(c for c in e.runner.calls if "psql" in c and "-c" in c)
-    assert "DROP DATABASE IF EXISTS webodm_dev WITH (FORCE)" in drop
+    assert e.db.held == {"webodm_dev": b"PGDMP the one"}
 
 
 async def test_a_restore_refuses_while_a_task_runs(running: tuple[Engine, docker.DockerBackend]) -> None:
@@ -138,15 +138,55 @@ async def test_a_restore_refuses_a_file_that_is_not_a_dump_and_changes_nothing(
     assert not e.runner.ran("docker", "stop") and not any("psql" in c and "-c" in c for c in e.runner.calls)
 
 
-async def test_a_failed_restore_leaves_the_server_stopped_and_says_how_to_retry(
+async def test_a_failed_restore_leaves_the_database_as_it_was_and_starts_the_server_again(
     running: tuple[Engine, docker.DockerBackend],
 ) -> None:
     e, b = running
     dump = e.root / "x.dump"
     dump.write_bytes(b"PGDMP")
     e.pg_restore_fails = True
-    with pytest.raises(GeoctlError, match="left stopped") as info:
+    e.db.held["webodm_dev"] = b"PGDMP today's work"
+    with pytest.raises(GeoctlError, match="the database is as it was"):
         await docker_backup.restore(b, dump)
-    assert "geoctl restore" in info.value.message
-    webapp = next(c for c in e.stack() if c["Name"] == "/webapp")
-    assert not webapp["State"]["Running"]
+    assert e.db.held == {"webodm_dev": b"PGDMP today's work"} and len(e.running_services()) == 5
+    e.pg_restore_fails, e.db.swap_fails = False, True
+    with pytest.raises(GeoctlError, match="could not swap"):
+        await docker_backup.restore(b, dump)
+    assert e.db.held == {"webodm_dev": b"PGDMP today's work"}
+
+
+async def test_a_restore_works_when_an_earlier_one_was_cut_off_or_the_database_is_missing(
+    running: tuple[Engine, docker.DockerBackend],
+) -> None:
+    e, b = running
+    dump = e.root / "x.dump"
+    dump.write_bytes(b"PGDMP the one")
+    e.db.held = {"webodm_dev_geoctl_new": b"half", "webodm_dev_geoctl_old": b"old", "postgres": b""}
+    await docker_backup.restore(b, dump)
+    assert e.db.held == {"webodm_dev": b"PGDMP the one", "postgres": b""}
+
+
+async def test_pruning_deletes_only_dumps_geoctl_named_and_never_the_one_a_rollback_needs(
+    running: tuple[Engine, docker.DockerBackend],
+) -> None:
+    e, b = running
+    folder = e.root / "backups"
+    folder.mkdir()
+    b.install.backup_keep = 1
+    theirs = ["webodm-before-the-move.dump", "webodm-20200101-old-laptop.dump", "webodm-20200101-000000-keep me.dump"]
+    needed, spare = "webodm-20200102-000000-abc.dump", "webodm-20200103-000000-abc.dump"
+    for name in (*theirs, needed, spare):
+        (folder / name).write_text("old")
+    (e.root / "logs" / "last-upgrade.json").write_text(json.dumps({"backup": str(folder / needed)}))
+    result = await docker_backup.backup(b)
+    assert result["deleted"] == [spare]
+    assert set(dump_names(e)) == {*theirs, needed, Path(result["file"]).name}
+
+
+async def test_a_backup_never_deletes_the_dump_it_just_wrote(running: tuple[Engine, docker.DockerBackend]) -> None:
+    e, b = running
+    folder = e.root / "backups"
+    folder.mkdir()
+    b.install.backup_keep = 1
+    (folder / "webodm-29990101-000000-abc.dump").write_text("written while the clock was wrong")
+    assert Path((await docker_backup.backup(b))["file"]).exists()

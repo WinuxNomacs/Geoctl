@@ -444,13 +444,17 @@ async def cmd_upgrade(ctx: Context) -> Result:
     return Result(data=r, lines=lines, warnings=b.warnings if ctx.as_json else [])
 
 
+def _kept_before(rolled: dict[str, Any]) -> list[str]:
+    return [f"the work since the upgrade is in {rolled['before']}"] if rolled["before"] else []
+
+
 async def cmd_rollback(ctx: Context) -> Result:
     native = ctx.native()
     if native is not None:
         nr = await native.rollback(ctx.args.force)
-        return Result(data=nr, lines=[f"rolled back to WebODM {nr['rolled_back_to']}"])
+        return Result(data=nr, lines=[f"rolled back to WebODM {nr['rolled_back_to']}", *_kept_before(nr)])
     r = await docker_upgrade.Upgrader(ctx.backend()).rollback(ctx.args.force)
-    return Result(data=r, lines=[f"rolled back to commit {r['rolled_back_to'][:8]}"])
+    return Result(data=r, lines=[f"rolled back to commit {r['rolled_back_to'][:8]}", *_kept_before(r)])
 
 
 async def cmd_plugin_install(ctx: Context) -> Result:
@@ -483,7 +487,7 @@ async def cmd_install(ctx: Context) -> Result:
     if a.native:
         if a.folder or a.data_dir or a.port:
             raise GeoctlError("usage", "--native takes no folder, --data-dir or --port: the app has its own")
-        folder = Path(a.app_dir).expanduser() if a.app_dir else Path("/Applications")
+        folder = Path(a.app_dir).expanduser().resolve() if a.app_dir else Path("/Applications")
         n = await macos_install.install(
             ctx.runner, cfg, a.name, folder=folder, say=None if ctx.as_json else ctx.progress
         )
@@ -499,8 +503,8 @@ async def cmd_install(ctx: Context) -> Result:
         ctx.runner,
         cfg,
         a.name,
-        Path(a.folder),
-        data_dir=Path(a.data_dir) if a.data_dir else None,
+        Path(a.folder).expanduser(),
+        data_dir=Path(a.data_dir).expanduser() if a.data_dir else None,
         port=a.port or 8000,
         say=None if ctx.as_json else ctx.progress,
     )
@@ -760,6 +764,10 @@ def main(
     except GeoctlError as e:
         emit_error(command, e, as_json, out, err)
         return EXIT_USAGE if e.code == "usage" else e.exit_code
+    except OSError as e:  # a full disk, a folder that may not be read: a sentence, not a traceback
+        error = GeoctlError("os_error", str(e))
+        emit_error(command, error, as_json, out, err)
+        return error.exit_code
     result.command = command
     emit(result, as_json, out, err)
     return EXIT_OK

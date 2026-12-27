@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -8,10 +9,11 @@ from typing import Any
 import pytest
 
 from geoctl import net
-from geoctl.backends import docker
+from geoctl.backends import docker, docker_backup
 from geoctl.backends.docker_upgrade import PLUGIN_INDEX, PLUGIN_PY, SPLATME_RELEASES, Upgrader
+from geoctl.config import Install
 from geoctl.output import GeoctlError, Refused
-from geoctl.runner import Completed
+from geoctl.runner import Completed, Runner
 from tests.engine import TOKEN, Engine
 
 OLD, NEW = "a" * 40, "b" * 40
@@ -569,3 +571,341 @@ async def test_splatnode_refuses_when_splatme_is_not_installed_or_no_folder_is_s
     b.install.splatnode_dir = ""
     with pytest.raises(GeoctlError, match="no splatnode_dir"):
         await w.upgrader(b).splatnode("status", [])
+
+
+# --- what an upgrade or a rollback must not lose ---------------------------------------------------------------------
+
+
+def record_of(w: World) -> Path:
+    return w.e.root / "logs" / "last-upgrade.json"
+
+
+async def test_a_rollback_is_done_once_and_keeps_a_dump_of_the_work_since_the_upgrade(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    b.install.backup_keep = 1
+    r = await w.upgrader(b).upgrade()
+    w.e.db.held["webodm_dev"] = b"PGDMP work since the upgrade"
+    rolled = await w.upgrader(b).rollback()
+    assert w.e.db.live == b"PGDMP fake dump" == Path(r["backup"]).read_bytes()
+    assert Path(rolled["before"]).read_bytes() == b"PGDMP work since the upgrade"
+    w.e.db.held["webodm_dev"] = b"PGDMP work since the rollback"
+    with pytest.raises(GeoctlError, match="no upgrade to roll back"):
+        await w.upgrader(b).rollback()
+    assert w.e.db.live == b"PGDMP work since the rollback"
+
+
+async def test_an_upgrade_rolled_back_by_itself_leaves_nothing_to_roll_back(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.new_start_fails = True
+    with pytest.raises(GeoctlError, match="was rolled back"):
+        await w.upgrader(b).upgrade()
+    assert not record_of(w).exists()
+
+
+@pytest.mark.parametrize("broken", ["gone", "altered", "cut short", "commit", "image", "edited"])
+async def test_a_rollback_that_could_not_finish_stops_nothing(
+    world: tuple[World, docker.DockerBackend], broken: str
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    dump = Path((await w.upgrader(b).upgrade())["backup"])
+    if broken == "gone":
+        dump.unlink()
+    elif broken == "altered":
+        dump.write_bytes(b"not a dump")
+    elif broken == "cut short":  # only pg_restore can tell
+        listing = ("docker", "exec", "-i", "db-id", "pg_restore", "--list")
+        w.e.runner.on(*listing, answer=lambda c: Completed(c, int(w.e.runner.files[-1][0] == dump)))
+    elif broken == "commit":
+        w.e.runner.on("git", "-C", str(w.e.webodm_dir), "cat-file", returncode=128)
+    elif broken == "image":
+        w.e.runner.on("docker", "image", "inspect", returncode=1)
+    else:
+        w.e.runner.on("git", "-C", str(w.e.webodm_dir), "diff", stdout="app/settings.py\n")
+    downs = len(w.e.composed("down"))
+    with pytest.raises(GeoctlError, match="nothing was changed"):
+        await w.upgrader(b).rollback()
+    assert len(w.e.composed("down")) == downs and len(w.e.running_services()) == 5 and record_of(w).exists()
+
+
+async def test_a_rollback_with_webodm_stopped_checks_the_dump_and_backs_up_first_too(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    dump = Path((await w.upgrader(b).upgrade())["backup"])
+    await b.stop()
+    whole = dump.read_bytes()
+    dump.write_bytes(b"not a dump")
+    with pytest.raises(GeoctlError, match="nothing was changed"):
+        await w.upgrader(b).rollback()
+    assert w.head == NEW
+    dump.write_bytes(whole)
+    w.e.db.held["webodm_dev"] = b"PGDMP a week of work"
+    rolled = await w.upgrader(b).rollback()
+    assert w.head == OLD and Path(rolled["before"]).read_bytes() == b"PGDMP a week of work"
+
+
+async def test_a_rollback_whose_backup_first_fails_changes_nothing_unless_forced(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    await w.upgrader(b).upgrade()
+    w.e.pg_dump_fails = True
+    with pytest.raises(GeoctlError, match="nothing was changed. --force"):
+        await w.upgrader(b).rollback()
+    assert w.head == NEW and len(w.e.running_services()) == 5
+    assert (await w.upgrader(b).rollback(force=True))["before"] == "" and w.head == OLD
+
+
+async def test_an_upgrade_that_changes_nothing_keeps_the_last_one_s_record(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    await w.upgrader(b).upgrade()
+    before = record_of(w).read_text()
+    w.fetch_fails = True
+    with pytest.raises(GeoctlError, match="nothing was changed"):
+        await w.upgrader(b).upgrade()
+    w.fetch_fails, w.pull_fails = False, True
+    with pytest.raises(GeoctlError, match="never stopped"):
+        await w.upgrader(b).upgrade()
+    w.pull_fails, w.e.pg_dump_fails = False, True
+    with pytest.raises(GeoctlError, match="the backup failed"):
+        await w.upgrader(b).upgrade()
+    assert record_of(w).read_text() == before
+    w.e.pg_dump_fails = False
+    assert not (await w.upgrader(b).upgrade())["webodm_changed"]  # up to date: nothing to go back from
+    assert record_of(w).read_text() == before
+
+
+async def test_an_upgrade_interrupted_during_the_download_puts_the_code_back(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+
+    def interrupted(cmd: tuple[str, ...]) -> Completed:
+        if "pull" in cmd:
+            raise KeyboardInterrupt
+        return w.compose(cmd)
+
+    w.e.runner.on("docker", "compose", answer=interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        await w.upgrader(b).upgrade()
+    assert w.head == OLD and len(w.e.running_services()) == 5
+
+
+async def test_an_upgrade_finds_a_backup_folder_it_cannot_write_before_it_downloads(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    (w.e.root / "backups").write_text("a file where the folder should be")
+    with pytest.raises(GeoctlError, match="cannot write in the backup folder"):
+        await w.upgrader(b).upgrade()
+    assert w.head == OLD and not any(c[3:4] == ("pull",) for c in w.e.runner.calls)
+
+
+async def test_a_file_error_while_the_new_version_starts_rolls_it_back(
+    world: tuple[World, docker.DockerBackend], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, b = world
+    secret_key = b.secret_key
+
+    def full() -> str:
+        if w.head == NEW:
+            raise OSError(28, "No space left on device")
+        return secret_key()
+
+    monkeypatch.setattr(b, "secret_key", full)
+    with pytest.raises(GeoctlError, match="No space left.*was rolled back"):
+        await w.upgrader(b).upgrade()
+    assert w.head == OLD and len(w.e.running_services()) == 5
+
+
+async def test_an_upgrade_refuses_before_the_download_a_stack_whose_options_it_would_drop(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    for c in w.e.stack():
+        c["Config"]["Labels"]["com.docker.compose.project.config_files"] += ",/x/docker-compose.ssl.yml"
+    with pytest.raises(Refused, match="docker-compose.ssl.yml"):
+        await w.upgrader(b).upgrade()
+    assert w.head == OLD and len(w.e.running_services()) == 5
+
+
+async def test_plugins_in_a_volume_are_read_through_webapp(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.e.volumes = True
+    b = w.setup()
+    (tmp_path / "media" / "plugins" / "tweakui" / "manifest.json").write_text("not json")
+    await b.start()
+    found = {p["id"]: p["installed"] for p in (await w.upgrader(b).check())["plugins"]}
+    assert found == {"dji-thermal": "1.5.0", "splatme": "0.6.0", "tweakui": "0"}
+    assert await w.upgrader(b).splatme_version() == "0.6.0"
+
+
+class Checkout:
+    """A real git checkout, one commit behind its origin."""
+
+    def __init__(self, root: Path) -> None:
+        self.up, self.here = root / "up", root / "webodm"
+        self.git(root, "init", "-q", "-b", "master", str(self.up))
+        (self.up / ".env").write_text("WO_PORT=8000\n")
+        self.old = self.commit(self.up, "code.py", "one")
+        self.git(root, "clone", "-q", str(self.up), str(self.here))
+        self.new = self.commit(self.up, "code.py", "two")
+
+    @staticmethod
+    def git(folder: Path, *args: str) -> str:
+        who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false"]
+        done = subprocess.run(["git", "-C", str(folder), *who, *args], capture_output=True, text=True, check=True)  # noqa: S603, S607
+        return done.stdout.strip()
+
+    def commit(self, folder: Path, name: str, text: str) -> str:
+        (folder / name).write_text(text)
+        self.git(folder, "add", ".")
+        self.git(folder, "commit", "-q", "-m", text)
+        return self.git(folder, "rev-parse", "HEAD")
+
+    def add_submodule(self) -> None:
+        """As WebODM's `locale`, checked out here at the commit the old version has, which the next one moves."""
+        sub = self.up.parent / "locale"
+        self.git(self.up.parent, "init", "-q", "-b", "master", str(sub))
+        self.commit(sub, "de.po", "one")
+        local = ["-c", "protocol.file.allow=always"]
+        self.git(self.up, *local, "submodule", "add", "-q", str(sub), "locale")
+        self.old = self.commit(self.up, "code.py", "with a submodule")
+        self.git(self.here, "pull", "-q", "origin", "master")
+        self.git(self.here, *local, "submodule", "update", "-q", "--init")
+        self.commit(self.up / "locale", "de.po", "two")
+        self.new = self.commit(self.up, "code.py", "submodule moved")
+
+    def upgrader(self) -> Upgrader:
+        return Upgrader(docker.DockerBackend(Install(name="p", webodm_dir=str(self.here)), Runner()))
+
+
+async def test_edits_in_the_checkout_survive_an_upgrade_that_goes_back(tmp_path: Path) -> None:
+    c = Checkout(tmp_path)
+    (c.here / ".env").write_text("WO_PORT=9000\n")
+    c.git(c.here, "pull", "-q", "origin", "master")
+    assert (c.here / "code.py").read_text() == "two"
+    assert await c.upgrader().restore_code_and_images({"commit": c.old})
+    assert (c.here / "code.py").read_text() == "one" and (c.here / ".env").read_text() == "WO_PORT=9000\n"
+
+
+async def test_a_pull_that_stopped_in_a_conflict_is_undone_with_the_edits_kept(tmp_path: Path) -> None:
+    c = Checkout(tmp_path)
+    mine = c.commit(c.here, "code.py", "my own change")
+    (c.here / ".env").write_text("WO_PORT=9000\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        c.git(c.here, "pull", "-q", "--no-rebase", "origin", "master")
+    assert await c.upgrader().restore_code_and_images({"commit": mine})
+    assert (c.here / "code.py").read_text() == "my own change"
+    assert (c.here / ".env").read_text() == "WO_PORT=9000\n"
+
+
+async def test_a_rollback_refuses_an_edit_to_a_file_the_old_version_has_otherwise(tmp_path: Path) -> None:
+    c = Checkout(tmp_path)
+    c.git(c.here, "pull", "-q", "origin", "master")
+    (c.here / "code.py").write_text("edited after the upgrade")
+    dump = tmp_path / "x.dump"
+    dump.write_bytes(b"PGDMP")
+    up = c.upgrader()
+
+    up.b.containers = no_containers  # type: ignore[method-assign]
+    with pytest.raises(Refused, match="code.py"):
+        await up.check_rollback({"commit": c.old, "backup": str(dump)})
+    (c.here / "code.py").write_text("two")
+    await up.check_rollback({"commit": c.old, "backup": str(dump)})
+
+
+async def no_containers() -> dict[str, Any]:
+    return {}
+
+
+async def test_a_submodule_the_upgrade_moved_is_not_taken_for_an_edit(tmp_path: Path) -> None:
+    c = Checkout(tmp_path)
+    c.add_submodule()
+    c.git(c.here, "pull", "-q", "--recurse-submodules=no", "origin", "master")
+    assert "locale" in c.git(c.here, "diff", "--name-only", "HEAD")
+    dump = tmp_path / "x.dump"
+    dump.write_bytes(b"PGDMP")
+    up = c.upgrader()
+    up.b.containers = no_containers  # type: ignore[method-assign]
+    await up.check_rollback({"commit": c.old, "backup": str(dump)})
+
+
+async def test_a_pull_that_stopped_in_a_rebase_is_undone(tmp_path: Path) -> None:
+    c = Checkout(tmp_path)
+    mine = c.commit(c.here, "code.py", "my own change")
+    with pytest.raises(subprocess.CalledProcessError):
+        c.git(c.here, "pull", "-q", "--rebase", "origin", "master")
+    assert await c.upgrader().restore_code_and_images({"commit": mine})
+    assert (c.here / "code.py").read_text() == "my own change"
+    assert c.git(c.here, "status", "--porcelain") == "" and c.git(c.here, "branch", "--show-current") == "master"
+
+
+async def test_a_rollback_finished_by_a_second_run_never_puts_the_old_database_back_again(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    """WebODM answered later than Geoctl waited: the first run failed, and the work went on."""
+    w, b = world
+    w.index = {"plugins": []}
+    b.install.backup_keep = 1
+    await w.upgrader(b).upgrade()
+    w.e.db.held["webodm_dev"] = b"PGDMP work since the upgrade"
+    w.e.web_answers = False
+    for _ in range(3):
+        with pytest.raises(GeoctlError, match="did not start"):
+            await w.upgrader(b).rollback()
+    w.e.web_answers = True
+    w.e.db.held["webodm_dev"] = b"PGDMP work since the rollback"
+    (w.e.root / "backups" / "webodm-29990101-000000-abc.dump").write_text("newer than all")
+    await docker_backup.backup(b)
+    r = await w.upgrader(b).rollback()
+    assert w.e.db.live == b"PGDMP work since the rollback" and w.head == OLD and not record_of(w).exists()
+    assert Path(r["before"]).read_bytes() == b"PGDMP work since the upgrade"
+
+
+async def test_plugins_a_rollback_could_not_put_back_are_put_back_by_a_second_one(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index["plugins"].pop()  # type: ignore[index]
+    await w.upgrader(b).upgrade()
+    (w.e.root / "media" / "plugins" / "splatme" / "manifest.json").write_text(json.dumps({"version": "0.7.0"}))
+    w.e.run_fails = True
+    await w.upgrader(b).rollback()
+    w.e.run_fails = False
+    w.e.db.held["webodm_dev"] = b"PGDMP work since the rollback"
+    assert (await w.upgrader(b).rollback())["plugins"] == ["splatme"] and manifest_version(w, "splatme") == "0.6.0"
+    assert w.e.db.live == b"PGDMP work since the rollback" and not record_of(w).exists()
+
+
+async def test_a_rollback_without_a_processing_node_still_stops_webodm_before_the_restore(
+    world: tuple[World, docker.DockerBackend],
+) -> None:
+    w, b = world
+    w.index = {"plugins": []}
+    await w.upgrader(b).upgrade()
+    w.e.containers[:] = [c for c in w.e.containers if c["Name"] != "/node-odx-1"]
+    await w.upgrader(b).rollback()
+    assert w.e.running_at_restore[-1] == ["db"]
+
+
+async def test_check_still_answers_for_webodm_when_the_plugins_volume_cannot_be_read(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    w.e.volumes = True
+    b = w.setup()
+    await b.start()
+    await b.stop()
+    c = await w.upgrader(b).check()
+    assert c["webodm"]["status"] == "update" and c["plugins"] == "unknown" and c["unknown"] == 1
+    assert any("geoctl start first" in x for x in b.warnings)

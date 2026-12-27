@@ -49,6 +49,8 @@ def test_saved_settings_load_back_the_same(tmp_path: Path) -> None:
         ("[installs.a]\nport = 70000\n", "out of range"),
         ('[installs."a b"]\n', "install name"),
         ("[installs.a\n", "config.toml"),
+        ('[installs.a]\nbackup_dir = "backups"\n', "backup_dir 'backups' is not a full path"),
+        ('[installs.a]\nmedia_dir = "../media"\n', "not a full path"),
     ],
 )
 def test_a_wrong_setting_is_named_in_the_error(tmp_path: Path, text: str, message: str) -> None:
@@ -80,3 +82,21 @@ def test_the_file_shows_only_what_differs_from_the_defaults(tmp_path: Path) -> N
     text = config.dumps(cfg)
     assert 'webodm_dir = "/w"' in text and "port = 8001" in text and 'kind = "docker"' in text
     assert "backup_keep" not in text and "gpu" not in text
+
+
+def test_two_installs_may_not_share_a_backup_or_log_folder(tmp_path: Path) -> None:
+    """Each would delete the other's old dumps, and overwrite its secret key and its last upgrade's record."""
+    path = tmp_path / "config.toml"
+    for key in ("backup_dir", "log_dir"):
+        path.write_text(f'[installs.a]\n{key} = "/x/y"\n[installs.b]\n{key} = "/x/y/"\n', encoding="utf-8")
+        with pytest.raises(GeoctlError, match=f"a and b share the {key}"):
+            config.load(path)
+
+
+def test_a_docker_install_s_data_may_be_in_a_volume_and_nothing_else_may(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text('[installs.a]\nmedia_dir = "appmedia"\n', encoding="utf-8")
+    assert config.load(path).installs["a"].media_dir == "appmedia"
+    path.write_text('[installs.a]\nkind = "macos-native"\nmedia_dir = "appmedia"\n', encoding="utf-8")
+    with pytest.raises(GeoctlError, match="not a full path"):
+        config.load(path)

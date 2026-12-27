@@ -263,3 +263,8 @@ async def test_another_action_logged_as_the_containers_ended_is_not_taken_for_a_
     stopped_at(stack, ["2026-12-17T18:58:55Z"] * 5)
     d, _ = doctor_for(checkout, stack)
     assert "Docker or the machine was shut down" in finding(await d.run(), "state", "info").message
+
+
+async def test_a_checkout_s_plugins_in_a_volume_are_left_unchecked_while_webodm_is_stopped(checkout: Path) -> None:
+    d, _ = doctor_for(checkout, samples.stock_stack(workdir=str(checkout), state="exited"), media_dir="appmedia")
+    assert "geoctl start first" in finding(await d.run(), "plugins", "info").message

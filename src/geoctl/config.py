@@ -24,6 +24,15 @@ from geoctl.output import GeoctlError
 KINDS = ("docker", "windows-native", "macos-native")
 GPU_MODES = ("auto", "gpu", "cpu")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
+FULL_PATH = re.compile(r"^(?:/|[A-Za-z]:[\\/]|\\\\)")
+FOLDERS = ("webodm_dir", "media_dir", "db_dir", "log_dir", "backup_dir", "splatnode_dir")
+VOLUME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def is_volume(data_dir: str) -> bool:
+    """Whether a Docker install's media_dir or db_dir names one of Compose's volumes, as upstream's .env does
+    (WO_MEDIA_DIR=appmedia), instead of a folder."""
+    return bool(VOLUME.match(data_dir))
 
 
 @dataclass
@@ -65,6 +74,11 @@ class Install:
             raise GeoctlError("bad_config", f"install {self.name}: port {self.port} is out of range")
         if self.backup_keep < 1:
             raise GeoctlError("bad_config", f"install {self.name}: backup_keep must be at least 1")
+        for key in FOLDERS:
+            value = getattr(self, key)
+            volume = self.kind == "docker" and key in ("media_dir", "db_dir") and is_volume(value)
+            if value and not volume and not FULL_PATH.match(value):
+                raise GeoctlError("bad_config", f"install {self.name}: {key} {value!r} is not a full path")
 
     @property
     def compose_project(self) -> str:
@@ -81,6 +95,20 @@ class Install:
 class Config:
     path: Path
     installs: dict[str, Install] = field(default_factory=dict)
+
+    def check(self) -> None:
+        """Each install by itself, and that no two share a folder in which each would overwrite the other's files (the
+        dumps and the secret key; the last upgrade's record)."""
+        used: dict[tuple[str, str], str] = {}
+        for name, install in self.installs.items():
+            install.check()
+            for key in ("backup_dir", "log_dir"):
+                folder = getattr(install, key).rstrip("/\\")
+                other = used.setdefault((key, folder), name) if folder else name
+                if other != name:
+                    raise GeoctlError(
+                        "bad_config", f"installs {other} and {name} share the {key} {folder}: give each its own"
+                    )
 
     def get(self, name: str | None) -> Install:
         """The install named, or the only one when no name is given."""
@@ -153,9 +181,10 @@ def load(path: Path) -> Config:
                     "bad_config", f"{path}: installs.{name}.{key} should be a {type(getattr(defaults, key)).__name__}"
                 )
         install = Install(name=name, **table)
-        install.check()
         installs[name] = install
-    return Config(path=path, installs=installs)
+    cfg = Config(path=path, installs=installs)
+    cfg.check()
+    return cfg
 
 
 def _toml_value(value: Any) -> str:
@@ -184,8 +213,7 @@ def dumps(config: Config) -> str:
 
 def save(config: Config) -> None:
     """Write the file whole, through a temporary file, so a failed write leaves the old one."""
-    for install in config.installs.values():
-        install.check()
+    config.check()
     config.path.parent.mkdir(parents=True, exist_ok=True)
     tmp = config.path.with_name(config.path.name + ".tmp")
     tmp.write_text(dumps(config), encoding="utf-8")

@@ -13,6 +13,7 @@ from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed
 from tests.engine import Clock
 from tests.fakes import FakeRunner
+from tests.postgres import Databases
 
 PASSWORD = "pg-password-value"  # noqa: S105 (made up)
 
@@ -38,6 +39,7 @@ class App:
         self.kill_fails = False
         self.pg_restore_fails = False
         self.restored: list[str] = []
+        self.db = Databases()
         self.r = FakeRunner()
         self.clock = Clock()
         r = self.r
@@ -47,7 +49,7 @@ class App:
         r.on(str(self.app / "apps/pgsql18/bin/pg_ctl.exe"), answer=self.pg_ctl)
         r.on(str(self.app / "apps/pgsql18/bin/pg_dump.exe"), answer=self.pg_dump)
         r.on(str(self.app / "apps/pgsql18/bin/pg_restore.exe"), answer=self.pg_restore)
-        r.on(str(self.app / "apps/pgsql18/bin/psql.exe"), answer=lambda c: Completed(c, 0 if self.db_up else 2))
+        r.on(str(self.app / "apps/pgsql18/bin/psql.exe"), answer=self.psql)
         r.on(str(self.app / "apps/python314/python.exe"), answer=self.python)
 
     def ps(self, cmd: tuple[str, ...]) -> Completed:
@@ -81,13 +83,17 @@ class App:
             self.db_up = True
         return Completed(cmd, 0)
 
+    def psql(self, cmd: tuple[str, ...]) -> Completed:
+        return self.db.psql(cmd) if self.db_up else Completed(cmd, 2)
+
     def pg_dump(self, cmd: tuple[str, ...]) -> Completed:
         assert self.r.envs[-1]["PGPASSWORD"] == PASSWORD
         if not self.db_up:
             return Completed(cmd, 1, "", "connection refused")
         out = self.r.files[-1][1]
         assert out is not None
-        out.write_bytes(b"PGDMP fake")
+        assert self.db.live is not None
+        out.write_bytes(self.db.live)
         return Completed(cmd, 0)
 
     def pg_restore(self, cmd: tuple[str, ...]) -> Completed:
@@ -96,6 +102,7 @@ class App:
             return Completed(cmd, 0 if ok else 1)
         if self.pg_restore_fails or not self.db_up:
             return Completed(cmd, 1, "", "error")
+        self.db.load(cmd, Path(cmd[-1]).read_bytes())
         self.restored.append(f"{cmd[-1]} app={'up' if self.running else 'down'}")
         return Completed(cmd, 0)
 
@@ -217,7 +224,7 @@ async def test_a_backup_dumps_with_the_app_s_password_and_keeps_its_credentials(
     app.start_app()
     r = await app.backend().backup()
     dump = Path(r["file"])
-    assert dump.read_bytes() == b"PGDMP fake" and dump.name.endswith("-4.1.0.dump")
+    assert dump.read_bytes() == b"PGDMP fake dump" and dump.name.endswith("-4.1.0.dump")
     backups = app.root / "backups"
     assert json.loads((backups / "creds.json").read_text())["postgres"] == PASSWORD
     assert (backups / "secret_key.py").exists()
@@ -248,20 +255,22 @@ async def test_a_restore_loads_the_dump_with_only_the_database_running_then_star
     dump = Path((await b.backup())["file"])
     r = await b.restore(dump)
     assert app.restored == [f"{dump} app=down"] and r["started"] and app.running
+    assert app.db.held == {"webodm_dev": dump.read_bytes()}
     calls = app.r.calls
     last_stop = max(i for i, c in enumerate(calls) if c[0].endswith("pg_ctl.exe") and c[-1] == "stop")
     last_spawn = max(i for i, c in enumerate(calls) if c[0] == "(spawn)")
     assert last_stop < last_spawn  # the database alone is stopped before the app starts its own
 
 
-async def test_a_failed_restore_leaves_webodm_stopped_and_says_how_to_retry(app: App) -> None:
+async def test_a_failed_restore_leaves_the_database_as_it_was_and_starts_webodm_again(app: App) -> None:
     app.start_app()
     b = app.backend()
     dump = Path((await b.backup())["file"])
     app.pg_restore_fails = True
-    with pytest.raises(GeoctlError, match="geoctl restore"):
+    app.db.held["webodm_dev"] = b"PGDMP newer work"
+    with pytest.raises(GeoctlError, match="the database is as it was, and WebODM runs again"):
         await b.restore(dump)
-    assert app.running == [] and not app.db_up
+    assert app.db.held == {"webodm_dev": b"PGDMP newer work"} and app.running
 
 
 async def test_the_native_app_is_managed_only_from_windows(app: App) -> None:
@@ -512,3 +521,14 @@ async def test_a_plugin_that_needs_a_newer_webodm_is_refused_before_anything_cha
     with pytest.raises(Refused, match="needs WebODM 4.1.2"):
         await b.plugin_install("tweakui")
     assert not app.r.ran(str(app.app / "apps/pgsql18/bin/pg_dump.exe")) and not (app.root / "backups").exists()
+
+
+async def test_a_restore_whose_database_does_not_start_alone_starts_the_app_again(app: App) -> None:
+    app.start_app()
+    b = app.backend()
+    dump = Path((await b.backup())["file"])
+    pg_ctl = str(app.app / "apps/pgsql18/bin/pg_ctl.exe")
+    app.r.on(pg_ctl, answer=lambda c: Completed(c, 1) if c[-1] == "start" else app.pg_ctl(c))
+    with pytest.raises(GeoctlError, match="did not start.*WebODM runs again"):
+        await b.restore(dump)
+    assert app.running

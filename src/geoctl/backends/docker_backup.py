@@ -11,21 +11,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from geoctl.backends import database
+from geoctl.backends.database import DB_NAME, DB_USER, DUMP_TIMEOUT
 from geoctl.backends.docker import DockerBackend
 from geoctl.output import GeoctlError
+from geoctl.runner import Completed
 
-DB_NAME = "webodm_dev"
-DB_USER = "postgres"
-DUMP_GLOB = "webodm-*.dump"
+RECORD = "last-upgrade.json"
 # A dump is smaller than the database; twice its size, plus 10 MB, leaves room to spare (as wo.sh).
 SPACE_FACTOR = 2
 SPACE_EXTRA = 10 * 1024 * 1024
-DUMP_TIMEOUT = 3600
-
-
-def dumps(folder: Path) -> list[Path]:
-    """The complete dumps, oldest first (the names start with the date)."""
-    return sorted(folder.glob(DUMP_GLOB)) if folder.is_dir() else []
 
 
 def plugins_folder(dump: Path) -> Path:
@@ -34,7 +29,7 @@ def plugins_folder(dump: Path) -> Path:
 
 
 async def _db(b: DockerBackend) -> dict[str, Any]:
-    db = (await b.containers()).get("db")
+    db = (await b.own_containers()).get("db")
     if db is None or not b.running(db):
         raise GeoctlError("db_not_running", "WebODM's database (db) is not running: geoctl start first")
     return db
@@ -51,7 +46,7 @@ async def backup(b: DockerBackend, commit: str | None = None) -> dict[str, Any]:
     folder = _backup_dir(b)
     await b.require_docker()
     db = await _db(b)
-    folder.mkdir(parents=True, exist_ok=True)
+    database.require_writable(folder, "backup")
     size = await b.docker(
         "exec", db["Id"], "psql", "-U", DB_USER, "-d", DB_NAME, "-tAc", "select pg_database_size(current_database())"
     )
@@ -101,8 +96,8 @@ async def backup(b: DockerBackend, commit: str | None = None) -> dict[str, Any]:
         except OSError as e:
             b.note(f"could not copy .secret_key to {folder}: {e}")
     deleted = []
-    existing = dumps(folder)
-    for old in existing[: max(0, len(existing) - b.install.backup_keep)]:
+    needed = database.recorded_dumps(Path(b.install.log_dir) / RECORD)  # a rollback would restore it
+    for old in database.to_prune(folder, b.install.backup_keep, name, *needed):
         old.unlink()
         shutil.rmtree(plugins_folder(old), ignore_errors=True)
         deleted.append(old.name)
@@ -124,15 +119,17 @@ async def restore(b: DockerBackend, dump: Path, force: bool = False) -> dict[str
         if service in containers:
             await b.docker("stop", containers[service]["Id"], timeout=120)
     b.say(f"restoring the database from {dump}")
-    if not await load_dump(b, db, dump):
+    try:
+        why = await load_dump(b, db, dump)
+    finally:  # the database is whole either way: the dump's, or the one there was
+        for service in ("webapp", "worker"):
+            if service in containers:
+                await b.docker("start", containers[service]["Id"], timeout=120)
+    if why:
         b.log_action(f"restore result=failed file={dump}")
         raise GeoctlError(
-            "restore_failed",
-            f"the restore failed: the server and workers are left stopped; run geoctl restore {dump} again",
+            "restore_failed", f"the restore failed ({why}): the database is as it was, and WebODM is started again"
         )
-    for service in ("webapp", "worker"):
-        if service in containers:
-            await b.docker("start", containers[service]["Id"], timeout=120)
 
     async def ready() -> bool:
         code = await b.url_code()
@@ -151,32 +148,18 @@ async def readable(b: DockerBackend, db: dict[str, Any], dump: Path) -> bool:
     return listed.ok
 
 
-async def load_dump(b: DockerBackend, db: dict[str, Any], dump: Path) -> bool:
-    """Replaces the database with the dump's. Nothing else may use the database meanwhile."""
-    drop = await b.docker(
-        "exec",
-        db["Id"],
-        "psql",
-        "-U",
-        DB_USER,
-        "-d",
-        "postgres",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-q",
-        "-c",
-        f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE)",
-        "-c",
-        f"CREATE DATABASE {DB_NAME}",
-    )
-    done = (
-        drop.ok
-        and (
-            await b.runner.run(
-                ["docker", "exec", "-i", db["Id"], "pg_restore", "-U", DB_USER, "-d", DB_NAME, "--exit-on-error"],
-                timeout=DUMP_TIMEOUT,
-                stdin_file=dump,
-            )
-        ).ok
-    )
-    return done
+async def load_dump(b: DockerBackend, db: dict[str, Any], dump: Path) -> str:
+    """The dump in the database's place; what went wrong, or "". Nothing else may use the database meanwhile."""
+
+    async def psql(args: list[str]) -> Completed:
+        base = ["exec", db["Id"], "psql", "-U", DB_USER, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"]
+        return await b.docker(*base, *args, timeout=600)
+
+    async def load(name: str) -> Completed:
+        return await b.runner.run(
+            ["docker", "exec", "-i", db["Id"], "pg_restore", "-U", DB_USER, "-d", name, "--exit-on-error"],
+            timeout=DUMP_TIMEOUT,
+            stdin_file=dump,
+        )
+
+    return await database.replace_database(psql, load)

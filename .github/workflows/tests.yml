@@ -1,11 +1,10 @@
-# Runs by hand (Actions > tests > Run workflow) and for a pushed version tag only:
+# Runs by hand (Actions > tests > Run workflow) and as the first step of a release (release.yml) only:
 # never on every push or pull request.
 name: tests
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+  workflow_call:
 
 permissions:
   contents: read

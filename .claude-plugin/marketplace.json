@@ -1,0 +1,12 @@
+{
+  "name": "geoctl",
+  "description": "Geoctl's skill for managing WebODM installs",
+  "owner": { "name": "Winux Nomacs" },
+  "plugins": [
+    {
+      "name": "geoctl",
+      "source": "./",
+      "description": "Install, run, back up, upgrade and troubleshoot WebODM installs with Geoctl"
+    }
+  ]
+}

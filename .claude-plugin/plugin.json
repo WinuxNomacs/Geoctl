@@ -1,0 +1,9 @@
+{
+  "name": "geoctl",
+  "description": "Install, run, back up, upgrade and troubleshoot WebODM installs with Geoctl. Not officially associated with WebODM.",
+  "version": "0.1.0",
+  "author": { "name": "Winux Nomacs" },
+  "homepage": "https://github.com/WinuxNomacs/Geoctl",
+  "repository": "https://github.com/WinuxNomacs/Geoctl",
+  "license": "MIT"
+}

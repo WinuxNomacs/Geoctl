@@ -45,6 +45,8 @@ class Upgrades:
         r.on("/usr/bin/codesign", answer=lambda c: Completed(c, int(str(self.bad) == c[-1]), "", "altered"))
         r.on("/usr/sbin/spctl", stderr=NOTARIZED)
         r.on("/usr/bin/env", answer=self.open)
+        self.alone = False  # the database runs without the app
+        r.on(str(mac.app / "apps/pgsql18/bin/pg_ctl"), answer=self.pg_ctl)
         r.on(str(mac.app / "apps/pgsql18/bin/pg_dump"), answer=self.pg_dump)
         r.on(str(mac.app / "apps/pgsql18/bin/pg_restore"))
         mac.run_app()
@@ -88,11 +90,18 @@ class Upgrades:
         return Completed(cmd, 0)
 
     def pg_dump(self, cmd: tuple[str, ...]) -> Completed:
-        assert self.mac.procs
+        assert self.mac.procs or self.alone
         out = self.mac.r.files[-1][1]
         assert out is not None
-        out.write_bytes(b"PGDMP")
+        out.write_bytes(b"PGDMP " + self.rows().encode())
         return Completed(cmd, 0)
+
+    def pg_ctl(self, cmd: tuple[str, ...]) -> Completed:
+        if cmd[-1] == "start":
+            self.alone = self.mac.bundle.is_dir() and (self.db / "PG_VERSION").exists()
+            return Completed(cmd, int(not self.alone))
+        self.alone = False
+        return self.mac.pg_ctl(cmd)
 
     def installed(self) -> tuple[str, str]:
         return NativeMacBackend.identity(self.mac.bundle)
@@ -370,3 +379,27 @@ async def test_a_rollback_whose_backup_first_fails_changes_nothing_unless_forced
     assert up.installed()[0] == "4.2.0" and up.mac.procs and up.rows() == "migrated by 190"
     await up.b.rollback(force=True)
     assert up.untouched()
+
+
+async def test_a_rollback_of_a_stopped_app_dumps_the_work_since_the_upgrade_first(up: Upgrades) -> None:
+    await up.b.upgrade()
+    (up.db / "rows").write_text("a week of work")
+    await up.b.stop()
+    r = await up.b.rollback()
+    assert Path(r["before"]).read_bytes() == b"PGDMP a week of work" and up.untouched() and not up.alone
+
+
+async def test_work_done_after_a_rollback_that_could_not_replace_the_app_is_dumped_by_the_next_one(
+    up: Upgrades, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await up.b.upgrade()
+    with monkeypatch.context() as m:
+        up.fail_rename(m, up.kept, PermissionError(1, "Operation not permitted"))
+        with pytest.raises(GeoctlError, match="Nothing was rolled back"):
+            await up.b.rollback()
+    (up.db / "rows").write_text("a week of work")
+    await up.b.stop()
+    up.mac.r.on(str(up.mac.app / "apps/pgsql18/bin/pg_dump"), returncode=1, stderr="no space")
+    with pytest.raises(GeoctlError, match="nothing was changed. --force"):
+        await up.b.rollback()
+    assert up.rows() == "a week of work"

@@ -42,7 +42,7 @@ class Fixer:
             return []
         changes: list[tuple[str, Any, Any]] = []
         for key, found in (
-            ("webodm_dir", stack.location),
+            ("webodm_dir", stack.location if Path(stack.location).exists() else None),  # gone: this one was moved
             ("port", stack.details.get("port")),
             ("media_dir", stack.details.get("media_dir")),
             ("db_dir", stack.details.get("db_dir")),
@@ -56,8 +56,8 @@ class Fixer:
         """The dumps a new backup would prune, keeping the newest backup_keep with it."""
         if not self.i.backup_dir:
             return []
-        needed = database.recorded_dump(Path(self.i.log_dir) / docker_backup.RECORD)
-        return [d.name for d in database.to_prune(Path(self.i.backup_dir), self.i.backup_keep - 1, needed)]
+        needed = database.recorded_dumps(Path(self.i.log_dir) / docker_backup.RECORD)
+        return [d.name for d in database.to_prune(Path(self.i.backup_dir), self.i.backup_keep - 1, *needed)]
 
     async def plan(self, fix_id: str) -> list[str]:
         url = self.b.url

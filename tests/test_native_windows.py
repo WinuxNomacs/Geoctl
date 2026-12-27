@@ -521,3 +521,14 @@ async def test_a_plugin_that_needs_a_newer_webodm_is_refused_before_anything_cha
     with pytest.raises(Refused, match="needs WebODM 4.1.2"):
         await b.plugin_install("tweakui")
     assert not app.r.ran(str(app.app / "apps/pgsql18/bin/pg_dump.exe")) and not (app.root / "backups").exists()
+
+
+async def test_a_restore_whose_database_does_not_start_alone_starts_the_app_again(app: App) -> None:
+    app.start_app()
+    b = app.backend()
+    dump = Path((await b.backup())["file"])
+    pg_ctl = str(app.app / "apps/pgsql18/bin/pg_ctl.exe")
+    app.r.on(pg_ctl, answer=lambda c: Completed(c, 1) if c[-1] == "start" else app.pg_ctl(c))
+    with pytest.raises(GeoctlError, match="did not start.*WebODM runs again"):
+        await b.restore(dump)
+    assert app.running

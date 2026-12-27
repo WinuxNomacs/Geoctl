@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from geoctl.config import Install, is_volume
-from geoctl.discover import WSL_NOTE, wsl_hosted
+from geoctl.discover import DB_MOUNT, MEDIA_MOUNT, WSL_NOTE, mount_of, wsl_hosted
 from geoctl.output import GeoctlError, Refused
 from geoctl.runner import Completed, Runner
 
@@ -200,14 +200,28 @@ class DockerBackend:
         containers = await self.containers()
         for c in containers.values():
             folder = c["Config"]["Labels"].get(P + "project.working_dir", "")
-            if folder and not same_folder(folder, self.install.webodm_dir):
+            if folder and not same_folder(folder, self.install.webodm_dir) and not self.moved(folder, containers):
                 raise Refused(
                     "other_stack",
                     f"the containers of Compose project {self.project} were created from {folder}, not from this "
-                    f"install's {self.install.webodm_dir}: Geoctl does not touch them. If this is the same WebODM, "
-                    "moved, see geoctl doctor",
+                    f"install's {self.install.webodm_dir}: Geoctl does not touch them. If this is the same WebODM "
+                    "with other data folders, see geoctl doctor",
                 )
         return containers
+
+    def moved(self, folder: str, containers: dict[str, dict[str, Any]]) -> bool:
+        """Whether these containers are this WebODM's from before its checkout was moved or renamed: the folder they
+        were created from is gone, and they hold this install's data."""
+        if Path(folder).exists():
+            return False
+        for service, inside, ours in (
+            ("webapp", MEDIA_MOUNT, self.install.media_dir),
+            ("db", DB_MOUNT, self.install.db_dir),
+        ):
+            theirs = mount_of(containers[service], inside, self.project) if service in containers else ""
+            if not theirs or not same_folder(theirs, ours):
+                return False
+        return True
 
     @staticmethod
     def running(c: dict[str, Any] | None) -> bool:

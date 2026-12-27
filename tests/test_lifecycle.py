@@ -8,6 +8,7 @@ import pytest
 
 from geoctl import cli, config
 from geoctl.backends import docker
+from geoctl.doctor import Doctor
 from geoctl.output import EXIT_REFUSED, GeoctlError, Refused
 from tests import samples
 from tests.engine import TOKEN, Engine
@@ -510,3 +511,35 @@ def test_a_file_error_is_a_sentence_not_a_traceback(
     out = io.StringIO()
     code = cli.main(["stop", "--json", "--config", str(path)], runner=engine.runner, out=out, err=io.StringIO())
     assert code == 1 and "No space left" in json.loads(out.getvalue())["error"]["message"]
+
+
+def moved_stack(engine: Engine, *, media: str, folder: str = "/srv/before-the-move/webodm") -> None:
+    engine.containers += samples.stock_stack(workdir=folder)
+    for c in engine.containers:
+        for m in c["Mounts"]:
+            m["Source"] = media if "media" in m["Destination"] else str(engine.root / "db")
+
+
+async def test_a_checkout_that_was_moved_keeps_its_containers(engine: Engine) -> None:
+    b = engine.backend()
+    moved_stack(engine, media=str(engine.root / "media"))
+    assert not [f for f in await Doctor(b).run() if f.fix_id == "readopt"]  # it would name the folder that is gone
+    await b.restart()
+    assert len(engine.running_services()) == 5
+
+
+async def test_a_second_checkout_on_the_same_data_is_not_a_moved_one(engine: Engine) -> None:
+    b = engine.backend()
+    other = engine.root / "other" / "webodm"
+    other.mkdir(parents=True)
+    moved_stack(engine, media=str(engine.root / "media"), folder=str(other))
+    with pytest.raises(Refused, match="other"):
+        await b.stop()
+
+
+async def test_a_stack_from_a_folder_that_is_gone_with_other_data_is_not_ours(engine: Engine) -> None:
+    b = engine.backend()
+    moved_stack(engine, media="/data/of/another")
+    with pytest.raises(Refused, match="before-the-move"):
+        await b.stop()
+    assert len(engine.running_services()) == 5

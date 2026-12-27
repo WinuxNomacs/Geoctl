@@ -19,7 +19,8 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -348,9 +349,29 @@ class NativeBackend:
 
     async def backup(self) -> dict[str, Any]:
         self.require_installed()
-        folder = self.backup_dir()
+        self.backup_dir()
         if await self.main_process() is None:
             raise GeoctlError("not_running", "WebODM is not running: geoctl start first (its database runs with it)")
+        return await self.dump_database()
+
+    @asynccontextmanager
+    async def database_alone(self) -> AsyncIterator[None]:
+        """Postgres by itself, with the app stopped."""
+        self.say("starting the database alone")
+        log = self.logs / "pgsql.log"
+        if not (await self.pg_ctl("-o", f"-F -p {PG_PORT}", "-l", str(log), "-w", "start", timeout=300)).ok:
+            raise GeoctlError("db_start", f"the database did not start: see {log}")
+        try:
+            yield
+        finally:
+            await self.pg_ctl("-m", "fast", "stop")
+
+    async def dump_alone(self) -> dict[str, Any]:
+        async with self.database_alone():
+            return await self.dump_database()
+
+    async def dump_database(self) -> dict[str, Any]:
+        folder = self.backup_dir()
         database.require_writable(folder, "backup")
         name = f"webodm-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{self.version() or 'unknown'}.dump"
         final, part = folder / name, folder / (name + ".partial")
@@ -379,8 +400,8 @@ class NativeBackend:
             except OSError as e:
                 self.note(f"could not copy {kept} to {folder}: {e}")
         deleted = []
-        needed = database.recorded_dump(self.record_path)  # a rollback needs it, and the database copy beside it
-        for old in database.to_prune(folder, self.install.backup_keep, name, needed):
+        needed = database.recorded_dumps(self.record_path)  # a rollback needs it, and the database copy beside it
+        for old in database.to_prune(folder, self.install.backup_keep, name, *needed):
             old.unlink()
             shutil.rmtree(old.with_suffix(".db"), ignore_errors=True)  # an upgrade's database copy goes with its dump
             for log in (".install.log", ".rollback.log"):
@@ -396,31 +417,26 @@ class NativeBackend:
             raise GeoctlError("no_file", f"no file {dump}")
         if not (await self.runner.run([self.pg_tool("pg_restore"), "--list", str(dump)], timeout=600)).ok:
             raise GeoctlError("unreadable", f"{dump} is not a readable dump")
+        env = self.pg_env()
+        base = [self.pg_tool("psql"), "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"]
+
+        async def psql(args: list[str]) -> Completed:
+            return await self.runner.run([*base, *args], timeout=600, env=env)
+
+        async def load(name: str) -> Completed:
+            return await self.runner.run(
+                [self.pg_tool("pg_restore"), "-d", name, "--exit-on-error", str(dump)], timeout=DUMP_TIMEOUT, env=env
+            )
+
         was_running = await self.main_process() is not None
         if was_running:
             await self.stop(force)
-        self.say("starting the database alone")
-        log = self.logs / "pgsql.log"
-        if not (await self.pg_ctl("-o", f"-F -p {PG_PORT}", "-l", str(log), "-w", "start", timeout=300)).ok:
-            raise GeoctlError("db_start", f"the database did not start: see {log}")
         try:
-            self.say(f"restoring the database from {dump}")
-            env = self.pg_env()
-            base = [self.pg_tool("psql"), "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-q"]
-
-            async def psql(args: list[str]) -> Completed:
-                return await self.runner.run([*base, *args], timeout=600, env=env)
-
-            async def load(name: str) -> Completed:
-                return await self.runner.run(
-                    [self.pg_tool("pg_restore"), "-d", name, "--exit-on-error", str(dump)],
-                    timeout=DUMP_TIMEOUT,
-                    env=env,
-                )
-
-            why = await database.replace_database(psql, load)
-        finally:
-            await self.pg_ctl("-m", "fast", "stop")
+            async with self.database_alone():
+                self.say(f"restoring the database from {dump}")
+                why = await database.replace_database(psql, load)
+        except GeoctlError as e:
+            why = e.message
         if why:
             self.log_action(f"restore result=failed file={dump}")
             if was_running:
@@ -616,18 +632,24 @@ class NativeBackend:
             raise GeoctlError("no_copy", f"the database copy {copy} is gone: restore the dump {record['dump']} instead")
         previous = await self.previous(record)
         database.require_writable(self.record_path.parent, "log")
-        before = ""
+        before = str(record.get("before", ""))
         if await self.main_process() is not None:
             await self.require_idle("rolling back", force)
             before = await database.back_up_first(self.backup, force, self.say, self.note)
+            await self.make_stopped(force)
         else:
-            self.note("WebODM is not running: the work since the upgrade is not backed up")
-        await self.make_stopped(force)
-        self.write_record({**record, "rolling_back": True})  # cut off from here on, a second run finishes it
+            await self.make_stopped(force)
+            if self.exe.is_file():  # else an upgrade was cut off between the two apps: nothing was done since
+                # A rollback cut off before may have left the database half put back: then there is nothing to dump.
+                go_on = force or bool(record.get("rolling_back"))
+                now = await database.back_up_first(self.dump_alone, go_on, self.say, self.note)
+                before = before or now
+        self.write_record({**record, "rolling_back": True, "before": before})  # cut off now, a second run finishes it
         try:
             await self.go_back(previous, record)
         except NotReplaced as e:
             self.log_action("rollback result=failed step=replace")
+            self.write_record(record)
             await self.start(force)
             raise GeoctlError(
                 e.code, f"{e.message}. Nothing was rolled back, and WebODM {self.version()} runs again"

@@ -96,7 +96,7 @@ def _state(containers: list[Container]) -> str:
     return "partly running" if running else "stopped"
 
 
-def _mount(c: dict[str, Any], destination: str, project: str) -> str:
+def mount_of(c: dict[str, Any], destination: str, project: str) -> str:
     """The folder mounted there, or the volume by the name Compose's files give it (without the project's name)."""
     for m in c.get("Mounts") or []:
         if m.get("Destination") == destination:
@@ -127,8 +127,8 @@ def stacks_from_inspect(inspected: list[dict[str, Any]]) -> list[Found]:
             details: dict[str, Any] = {
                 "compose_files": config_files,
                 "port": _host_port(webapp[0], "8000/tcp"),
-                "media_dir": _mount(webapp[1], MEDIA_MOUNT, project),
-                "db_dir": _mount(by_service["db"][1], DB_MOUNT, project) if "db" in by_service else "",
+                "media_dir": mount_of(webapp[1], MEDIA_MOUNT, project),
+                "db_dir": mount_of(by_service["db"][1], DB_MOUNT, project) if "db" in by_service else "",
                 "gpu": any(f.replace("\\", "/").endswith("/" + GPU_COMPOSE_FILE) for f in config_files),
                 "network": (webapp[0].networks or [""])[0],
             }

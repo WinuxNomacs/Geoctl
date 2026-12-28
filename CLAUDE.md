@@ -34,8 +34,11 @@ uv run geoctl --help
   the same second reuses the broken bytecode.
 - **Name WebODM only as something Geoctl works with:** never in Geoctl's own name or branding (WebODM's
   `TRADEMARK.md`). The README says Geoctl is not officially associated with WebODM.
-- **A push publishes the source;** a pushed `v*` tag also runs the tests (`.github/workflows/tests.yml`, on Linux,
-  Windows and macOS), which otherwise run only by hand. Never add a push, pull-request or schedule trigger. A tag will
-  publish to PyPI once the release workflow exists. Claude pushes `main` as needed, without asking (the maintainer's
-  permission, 2026-12-23), after checking `.github/workflows` for what the push would start; tags and force-pushes
-  only on the maintainer's request.
+- **A push publishes the source; a pushed `v*` tag publishes to PyPI** (`.github/workflows/release.yml`, which runs the tests on
+  Linux, Windows and macOS first; they otherwise run only by hand, `tests.yml`). Never add a push, pull-request or schedule
+  trigger. Claude pushes `main` as needed, without asking (the maintainer's permission, 2026-12-23), after checking
+  `.github/workflows` for what the push would start; tags and force-pushes only on the maintainer's request.
+- **`skills/geoctl` is what agents are told to do:** a change to a command, its refusals or what it loses updates the skill on the
+  same branch. It holds text only, no scripts and no `allowed-tools`. `tests/test_skill.py` checks its commands, codes and
+  links; a change of its rules is also tried on a fresh agent with a stand-in `geoctl`. Its version, in
+  `.claude-plugin/plugin.json`, is the package's.

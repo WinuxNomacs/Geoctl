@@ -1,6 +1,6 @@
 [project]
 name = "geoctl-cli"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Install, run, back up, upgrade and troubleshoot WebODM installs, from a terminal or an AI agent."
 readme = "README.md"
 license = "MIT"
@@ -17,9 +17,12 @@ classifiers = [
 
 [project.urls]
 Source = "https://github.com/WinuxNomacs/Geoctl"
+Changelog = "https://github.com/WinuxNomacs/Geoctl/blob/main/CHANGELOG.md"
 
 [project.scripts]
 geoctl = "geoctl.cli:main"
+# The same under the package's own name, so that `uvx geoctl-cli status` works.
+geoctl-cli = "geoctl.cli:main"
 
 [build-system]
 requires = ["uv_build==0.14.0"]

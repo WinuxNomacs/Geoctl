@@ -17,16 +17,36 @@ plugins, upgrades it and rolls it back.
 Geoctl needs [uv](https://docs.astral.sh/uv/), which fetches a Python for it when the machine has none:
 
 ```
-uvx --from geoctl-cli geoctl --help
+uvx geoctl-cli --help
 ```
 
-Or install it as a command:
+Or install it as a command, `geoctl`:
 
 ```
 uv tool install geoctl-cli
 ```
 
-(Not on PyPI yet: until the first release, run it from a checkout with `uv run geoctl`.)
+## For AI agents
+
+[`skills/geoctl`](skills/geoctl/SKILL.md) is an [Agent Skill](https://agentskills.io): it teaches an agent when to use which
+command, what to ask you first, and what never to do. It is text only: it brings no scripts and gives the agent no permissions.
+The agent needs a shell.
+
+- **Claude Code**, as a plugin:
+
+  ```
+  /plugin install geoctl --marketplace WinuxNomacs/Geoctl
+  ```
+
+- **Any agent that reads skills:** copy the folder `skills/geoctl` into the agent's skills folder, or let
+  [skills](https://github.com/vercel-labs/skills) do it (it needs Node.js, and sends its makers anonymous usage data unless
+  `DISABLE_TELEMETRY=1` is set):
+
+  ```
+  npx skills add WinuxNomacs/Geoctl
+  ```
+
+Geoctl refuses to interrupt a running task whoever asks. The rest is the agent's judgement, so read what it proposes before you agree.
 
 ## Commands
 
@@ -166,6 +186,9 @@ uv run pytest
 uv run ruff check
 uv run mypy
 ```
+
+To release, set the version in `pyproject.toml` and `.claude-plugin/plugin.json`, describe it in `CHANGELOG.md`, and push the tag `v<version>`: the release workflow
+runs the tests on the three systems, checks the tag against the version, and publishes to PyPI.
 
 ## Licence
 

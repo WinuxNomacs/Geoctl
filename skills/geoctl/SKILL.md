@@ -10,6 +10,9 @@ compatibility: Needs a shell, uv (docs.astral.sh/uv) and internet access. Docker
 Geoctl finds the WebODM installs on a machine and manages them, including ones it did not make. The safety checks are in the
 command itself. Your part is choosing the right action, asking the user when the choice is theirs, and saying what happened.
 
+**Your user's own instructions, and the permissions they gave you, come before this page.** It tells you what each action does and costs, and
+what to do where they have not said.
+
 ## Run it
 
 ```
@@ -50,6 +53,8 @@ Then read the page for the task, before the first command that changes something
 
 ## What you may do without asking
 
+Unless your user has said otherwise:
+
 - **Freely** (read-only): `installs`, `discover`, `status`, `doctor`, `check`, `logs`, `config path`, `keep-awake status`,
   `splatnode status`, and `fix` or `wsl compact` without `--yes`.
 - **When it serves what the user asked for:** `adopt`, `backup`, `start`.
@@ -60,8 +65,8 @@ Then read the page for the task, before the first command that changes something
 ## Rules
 
 - **Exit code 3 is an answer, not an obstacle.** Geoctl refused for a reason, most often a task that is processing, which can be hours
-  of work. Tell the user the reason and offer to wait. Never add `--force` on your own: say what would be lost, and use it only
-  after the user says yes to that.
+  of work. Tell the user the reason and offer to wait. `--force` goes on all the same and
+  interrupts that work: say what would be lost, and use it when the user says yes to that, or has told you before that you may.
 - **Do not work around Geoctl** with `docker compose`, `webodm.sh`, `kill` or by editing WebODM's files or database. They skip its checks.
 - **Never run `docker system prune`, `docker volume prune` or `docker image prune`.** They act on every project on the machine, and can
   delete WebODM's data or the images a rollback needs. Never stop or remove containers of another stack.

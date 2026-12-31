@@ -94,12 +94,8 @@ class Runner:
         from this process and its console; its PID, or None when it is not there."""
         import subprocess
 
-        flags = 0
-        if sys.platform == "win32":
-            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-        try:
-            proc = await asyncio.to_thread(
-                subprocess.Popen,
+        def start(flags: int) -> int:
+            return subprocess.Popen(
                 list(args),
                 cwd=cwd,
                 stdin=subprocess.DEVNULL,
@@ -107,10 +103,18 @@ class Runner:
                 stderr=subprocess.DEVNULL,
                 creationflags=flags,
                 start_new_session=sys.platform != "win32",
-            )
+            ).pid
+
+        flags = 0
+        try:
+            if sys.platform == "win32":
+                flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                # Out of the job object an app may hold its programs in, which would end this one with the app.
+                with contextlib.suppress(PermissionError):
+                    return await asyncio.to_thread(start, flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+            return await asyncio.to_thread(start, flags)
         except FileNotFoundError:
             return None
-        return proc.pid
 
     async def run_as_admin(self, program: str, parameters: str, *, timeout: float | None = None) -> Completed:
         """Windows only: runs a program as administrator through one UAC prompt (say first that it is coming), and

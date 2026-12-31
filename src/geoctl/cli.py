@@ -7,17 +7,18 @@ import asyncio
 import shlex
 import sys
 from collections.abc import Callable, Coroutine, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
-from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, wsl
+from geoctl import __version__, adopt, config, discover, doctor, doctor_native, fix, jobs, locks, mcp_server, wsl
 from geoctl.backends import docker_backup, docker_install, docker_upgrade, macos_install, macos_keep_awake
 from geoctl.backends.docker import DockerBackend
 from geoctl.backends.native import NativeBackend
 from geoctl.backends.native_macos import NativeMacBackend
 from geoctl.backends.native_windows import NativeWindowsBackend
-from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error
+from geoctl.output import EXIT_OK, EXIT_USAGE, GeoctlError, Result, emit, emit_error, error_doc, result_doc
 from geoctl.runner import Runner
 
 NATIVE_BACKENDS: dict[str, type[NativeBackend]] = {b.KIND: b for b in (NativeWindowsBackend, NativeMacBackend)}
@@ -30,6 +31,8 @@ class Context:
     runner: Runner
     err: TextIO
     as_json: bool = False
+    # Where progress goes with --json, which otherwise prints none: a job of the MCP server keeps it in a file.
+    progress_to: TextIO | None = None
 
     def load_config(self) -> config.Config:
         return config.load(self.config_path)
@@ -43,8 +46,6 @@ class Context:
         cls = NATIVE_BACKENDS.get(install.kind)
         if cls is None:
             return None
-        if self.as_json:
-            return cls(install, self.runner)
         return cls(install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w))
 
     def backend(self, install: config.Install | None = None) -> DockerBackend:
@@ -56,14 +57,14 @@ class Context:
             raise GeoctlError(
                 "not_yet", f"{install.name} is a {install.kind} install: geoctl {command} does not handle those yet"
             )
-        # Progress goes to stderr as it happens, for a person; with --json, warnings go in the result instead.
-        if self.as_json:
-            return DockerBackend(install, self.runner)
         return DockerBackend(install, self.runner, say=self.progress, warn=lambda w: self.progress("warning: " + w))
 
     def progress(self, line: str) -> None:
-        self.err.write(f"geoctl: {line}\n")
-        self.err.flush()
+        """To stderr as it happens, for a person; with --json, warnings go in the result instead."""
+        to = self.progress_to if self.as_json else self.err
+        if to is not None:
+            to.write(f"geoctl: {line}\n")
+            to.flush()
 
 
 Handler = Callable[[Context], Coroutine[Any, Any, Result]]
@@ -206,8 +207,16 @@ async def cmd_status(ctx: Context) -> Result:
 
 
 async def cmd_logs(ctx: Context) -> Result:
-    text = await ctx.backend().logs(ctx.args.service, ctx.args.tail, ctx.args.since or "")
-    return Result(data={"service": ctx.args.service, "logs": text}, lines=[text.rstrip("\n")])
+    native = ctx.native()
+    if native is not None:
+        if ctx.args.since:
+            raise GeoctlError("usage", "--since is for Docker installs: the native app's logs are read by --tail")
+        service = ctx.args.service or "app"
+        text = native.read_log(service, ctx.args.tail)
+    else:
+        service = ctx.args.service or "webapp"
+        text = await ctx.backend().logs(service, ctx.args.tail, ctx.args.since or "")
+    return Result(data={"service": service, "logs": text}, lines=[text.rstrip("\n")])
 
 
 async def cmd_doctor(ctx: Context) -> Result:
@@ -253,8 +262,8 @@ async def cmd_wsl_compact(ctx: Context) -> Result:
         distro=a.distro or "",
         geoctl=shlex.split(a.geoctl) if a.geoctl else None,
         cd=a.cd or "",
-        say=None if ctx.as_json else ctx.progress,
-        warn=None if ctx.as_json else (lambda line: ctx.progress("warning: " + line)),
+        say=ctx.progress,
+        warn=lambda line: ctx.progress("warning: " + line),
     )
     if not a.yes:
         plan = await w.survey()
@@ -488,9 +497,7 @@ async def cmd_install(ctx: Context) -> Result:
         if a.folder or a.data_dir or a.port:
             raise GeoctlError("usage", "--native takes no folder, --data-dir or --port: the app has its own")
         folder = Path(a.app_dir).expanduser().resolve() if a.app_dir else Path("/Applications")
-        n = await macos_install.install(
-            ctx.runner, cfg, a.name, folder=folder, say=None if ctx.as_json else ctx.progress
-        )
+        n = await macos_install.install(ctx.runner, cfg, a.name, folder=folder, say=ctx.progress)
         lines = [f"WebODM {n['version']} installed at {n['install']['webodm_dir']}, managed as {n['name']}."]
         if n["existing_data"]:
             lines.append(f"It will use the data already in {Path(n['install']['media_dir']).parent}.")
@@ -506,7 +513,7 @@ async def cmd_install(ctx: Context) -> Result:
         Path(a.folder).expanduser(),
         data_dir=Path(a.data_dir).expanduser() if a.data_dir else None,
         port=a.port or 8000,
-        say=None if ctx.as_json else ctx.progress,
+        say=ctx.progress,
     )
     word = "cloned into" if r["cloned"] else "found at"
     return Result(
@@ -669,7 +676,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=cmd_fix)
 
     p = sub.add_parser("logs", parents=[common], help="a service's recent logs (read-only)")
-    p.add_argument("service", nargs="?", default="webapp", help="webapp (default), worker, db, broker or node-odx-1")
+    p.add_argument(
+        "service",
+        nargs="?",
+        help="Docker: webapp (default), worker, db, broker or node-odx-1; native app: app (default), NodeODX, pgsql",
+    )
     p.add_argument("--tail", type=int, default=200, help="how many lines (default 200)")
     p.add_argument("--since", help="only since then (as docker logs takes it: 10m, 2026-12-20T10:00)")
     p.set_defaults(handler=cmd_logs)
@@ -697,6 +708,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--geoctl", help='how to run Geoctl inside the distro (default "geoctl"), e.g. "uvx geoctl-cli"')
     q.add_argument("--cd", help="the folder inside the distro to run it from")
     q.set_defaults(handler=cmd_wsl_compact)
+
+    sub.add_parser(
+        "mcp", parents=[common], help="serve these commands to an AI app, as an MCP server on stdin and stdout"
+    )
 
     p = sub.add_parser("config", parents=[common], help="Geoctl's settings file")
     config_sub = p.add_subparsers(dest="config_command", metavar="<what>", parser_class=_Parser, required=True)
@@ -735,6 +750,61 @@ def _command_name(args: argparse.Namespace) -> str:
     return " ".join(w for w in words if w)
 
 
+LOCK_INSTALL = ("start", "stop", "restart", "down", "backup", "restore", "upgrade", "rollback", "plugin")
+LOCK_SETTINGS = ("adopt", "install")
+
+
+def _alone(args: argparse.Namespace, ctx: Context) -> AbstractContextManager[None]:
+    """The locks a command that changes something holds while it runs, so that no other one does the same meanwhile."""
+    command = args.command
+    changes = {
+        "fix": getattr(args, "yes", False),
+        "splatnode": getattr(args, "splat_command", "") != "status",
+        "keep-awake": getattr(args, "keep_awake_command", "") in ("install", "uninstall"),
+    }
+    names: list[str] = []
+    if command in LOCK_INSTALL or changes.get(command):
+        names.append(ctx.install().name)
+    if command in LOCK_SETTINGS or (command == "fix" and args.yes and args.fix_id == "readopt"):
+        names.append("_settings")  # no install can have this name
+    if command == "wsl" and args.yes:
+        names.append("_wsl")
+    if not names:
+        return nullcontext()
+    return locks.only_one(ctx.config_path.parent / "locks", names, _command_name(args))
+
+
+async def execute(args: argparse.Namespace, ctx: Context) -> Result:
+    """Runs the command `args` holds; every failure comes out as a GeoctlError."""
+    try:
+        with _alone(args, ctx):
+            result: Result = await args.handler(ctx)
+    except OSError as e:  # a full disk, a folder that may not be read: a sentence, not a traceback
+        raise GeoctlError("os_error", str(e)) from e
+    result.command = _command_name(args)
+    return result
+
+
+def context(args: argparse.Namespace, runner: Runner, err: TextIO, as_json: bool) -> Context:
+    path = Path(args.config) if getattr(args, "config", None) else config.default_path()
+    return Context(args=args, config_path=path, runner=runner, err=err, as_json=as_json)
+
+
+async def answer(argv: Sequence[str], runner: Runner, progress: TextIO | None = None) -> dict[str, Any]:
+    """What `geoctl --json <argv>` prints, for the MCP server and its jobs."""
+    try:
+        args = build_parser().parse_args(list(argv))
+    except _UsageError as e:
+        return error_doc("", GeoctlError("usage", str(e)))
+    _own_options(args)
+    ctx = context(args, runner, sys.stderr, as_json=True)
+    ctx.progress_to = progress
+    try:
+        return result_doc(await execute(args, ctx))
+    except GeoctlError as e:
+        return error_doc(_command_name(args), e)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -743,6 +813,8 @@ def main(
     err: TextIO | None = None,
 ) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == [jobs.COMMAND]:  # the MCP server's own: a command run apart from it
+        return jobs.main(argv[1:])
     as_json = "--json" in argv
     parser = build_parser()
     try:
@@ -752,22 +824,16 @@ def main(
         return EXIT_USAGE
     _own_options(args)
     as_json = as_json or bool(getattr(args, "json", False))
-    handler: Handler | None = getattr(args, "handler", None)
-    if handler is None:
+    if args.command == "mcp":
+        return mcp_server.main(getattr(args, "config", None), getattr(args, "install", None))
+    if getattr(args, "handler", None) is None:
         parser.print_help(out or sys.stdout)
         return EXIT_USAGE
-    path = Path(args.config) if getattr(args, "config", None) else config.default_path()
-    ctx = Context(args=args, config_path=path, runner=runner or Runner(), err=err or sys.stderr, as_json=as_json)
-    command = _command_name(args)
+    ctx = context(args, runner or Runner(), err or sys.stderr, as_json)
     try:
-        result = asyncio.run(handler(ctx))
+        result = asyncio.run(execute(args, ctx))
     except GeoctlError as e:
-        emit_error(command, e, as_json, out, err)
+        emit_error(_command_name(args), e, as_json, out, err)
         return EXIT_USAGE if e.code == "usage" else e.exit_code
-    except OSError as e:  # a full disk, a folder that may not be read: a sentence, not a traceback
-        error = GeoctlError("os_error", str(e))
-        emit_error(command, error, as_json, out, err)
-        return error.exit_code
-    result.command = command
     emit(result, as_json, out, err)
     return EXIT_OK

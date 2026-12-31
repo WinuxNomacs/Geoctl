@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`geoctl mcp`**, an MCP server for AI apps without a shell: every command as a tool, on this computer only. Long actions go on when
+  the app is closed.
+- **One changing command at a time** for an install: a second one is refused with `in_use` instead of running into the first.
+- **`geoctl logs`** reads the native apps' logs too.
+- With `--json`, the error of a refusal has `"refused": true`.
+- The skill says that the user's own instructions come before its advice.
+
 ## 0.1.0
 
 The first release, on PyPI as `geoctl-cli` (the command is `geoctl`).

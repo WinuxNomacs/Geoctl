@@ -37,6 +37,8 @@ the command doctor suggests.
   would drop. It stays with `webodm.sh`: say so, and do not remove those settings to make Geoctl accept it.
 - **Refused with `other_stack`:** the running containers belong to a WebODM in another folder, or with other data. Show the user both
   folders and ask which one they mean: Geoctl leaves the other alone, and so do you.
+- **Refused with `in_use`:** another `geoctl` command is changing this install now, started by you, the user or another agent. The message says
+  which. Wait for it. If it hangs, that is for the user to decide: ending an upgrade or a restore in the middle can leave WebODM stopped.
 - **"Cannot tell whether WebODM is processing" (`busy_unknown`):** WebODM did not answer the question. Look at the logs, and ask the user
   whether a task is running, before you talk about `--force`.
 - **CPU although there is an NVIDIA GPU:** `geoctl status` gives the reason. Once can be chance: `gpu-restart`. Twice: look at the
@@ -54,7 +56,6 @@ the command doctor suggests.
 Docker: `geoctl logs [service] --tail 200`, with the service `webapp` (the default), `worker`, `db`, `broker` or `node-odx-1`, and
 `--since 30m` for recent lines only.
 
-Native apps: `geoctl logs` does not handle them. Read the last lines of the app's own files, `app.log` first: on macOS in
-`~/Library/Logs/WebODM`, on Windows in `resources\app\logs` inside WebODM's folder.
+Native apps: `geoctl logs [service] --tail 200`, with the app's own log `app` (the default), `NodeODX` or `pgsql`. There is no `--since`.
 
 Quote only the lines that matter. Logs can hold names, places and tokens: leave those out, above all in anything posted publicly.

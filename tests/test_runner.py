@@ -1,6 +1,11 @@
+import asyncio
+import os
+import signal
 import sys
 import time
 from pathlib import Path
+
+import pytest
 
 from geoctl.runner import Runner
 
@@ -50,3 +55,15 @@ async def test_input_can_come_from_a_file(tmp_path: Path) -> None:
         [sys.executable, "-c", "import sys; print(sys.stdin.buffer.read().hex())"], stdin_file=src
     )
     assert done.stdout.strip() == "00ff64617461"
+
+
+async def test_a_program_left_running_is_not_in_the_session_that_ends_with_its_starter() -> None:
+    if sys.platform == "win32":
+        pytest.skip("sessions are POSIX's")
+    pid = await Runner().spawn([sys.executable, "-c", "import time; time.sleep(20)"])
+    assert pid
+    try:
+        assert os.getsid(pid) == pid
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        await asyncio.to_thread(os.waitpid, pid, 0)

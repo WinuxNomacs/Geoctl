@@ -90,7 +90,9 @@ async def test_a_module_in_the_folder_the_app_was_opened_in_is_not_run(
     (tmp_path / "project" / "geoctl" / "__main__.py").write_text("raise SystemExit('planted')", encoding="utf-8")
     (tmp_path / "project" / "geoctl" / "__init__.py").touch()
     monkeypatch.chdir(tmp_path / "project")
-    assert (await jobs.wait(await jobs.start("backup", ["quick"]), 20))["state"] == "done"
+    monkeypatch.delenv("PYTHONPATH")  # the stand-in would load Geoctl before Python looks in the folder
+    job = await jobs.start("installs", ["--config", str(tmp_path / "config.toml"), "installs"])
+    assert (await jobs.wait(job, 20))["result"]["data"]["installs"] == {}
 
 
 async def test_a_job_that_cannot_be_started_says_so_and_leaves_nothing(jobs: Jobs) -> None:
@@ -115,6 +117,8 @@ def test_a_half_written_answer_or_record_is_not_taken_for_one(jobs: Jobs) -> Non
 
 
 def test_an_id_is_never_a_way_to_another_file(jobs: Jobs) -> None:
+    put(jobs, 1)
+    (jobs.folder.parent / "config.json").write_text("{}", encoding="utf-8")
     for bad in ("../config", "", "20260101-000000-00000g", "20260101-000000-000001/../x"):
         with pytest.raises(GeoctlError, match="no job"):
             jobs.look(bad)

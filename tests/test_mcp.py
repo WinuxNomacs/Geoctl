@@ -418,3 +418,26 @@ def test_what_a_program_prints_never_gets_among_the_answers(tmp_path: Path) -> N
     )
     done = subprocess.run([sys.executable, "-c", script], input=b"question", capture_output=True, timeout=30)  # noqa: S603
     assert done.stdout == b"answer question" and b"stray" in done.stderr and b"''" in done.stderr
+
+
+async def test_an_answer_that_is_nearly_there_still_goes_out_when_the_requests_end() -> None:
+    source, questions = os.pipe()
+    answers, sink = os.pipe()
+
+    def make(send: Callable[[dict[str, Any]], None]) -> Server:
+        server = Server(send, RecordedJobs(ROOT), FakeRunner())
+
+        async def slow(tool: Any, args: Any) -> str:
+            await asyncio.sleep(0.2)
+            return "late"
+
+        server.call = slow  # type: ignore[method-assign]
+        return server
+
+    os.write(questions, b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "status"}}\n')
+    os.close(questions)
+    await mcp_server.serve(source, sink, make)
+    os.close(sink)
+    assert b"late" in os.read(answers, 10_000)
+    os.close(answers)
+    os.close(source)

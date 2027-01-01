@@ -366,7 +366,12 @@ async def test_the_official_client_gets_on_with_it_and_a_job_outlives_the_server
         async def begun() -> bool:
             return bool(jobs.ids()) and jobs.look(jobs.ids()[0])["state"] == "running"
 
-        await until(begun)
+        try:
+            await until(begun)
+        except AssertionError:  # say what there is: on another system this is all there is to go by
+            files = {p.name: p.read_text(errors="replace") for p in sorted((home / "jobs").glob("*"))}
+            answer = call.result().content if call.done() else "no answer yet"
+            pytest.fail(json.dumps({"files": files, "answer": str(answer)}))
         call.cancel()
     (job,) = jobs.ids()
     await asyncio.sleep(1)

@@ -100,3 +100,9 @@ def test_a_docker_install_s_data_may_be_in_a_volume_and_nothing_else_may(tmp_pat
     path.write_text('[installs.a]\nkind = "macos-native"\nmedia_dir = "appmedia"\n', encoding="utf-8")
     with pytest.raises(GeoctlError, match="not a full path"):
         config.load(path)
+
+
+def test_an_install_that_is_only_found_and_not_managed_is_told_how_it_becomes_one(tmp_path: Path) -> None:
+    cfg = config.Config(path=tmp_path / "c.toml", installs={"prod": config.Install(name="prod")})
+    with pytest.raises(GeoctlError, match="there: prod;.*managed after adopt"):
+        cfg.get("/Applications/WebODM.app")

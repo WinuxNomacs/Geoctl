@@ -307,3 +307,13 @@ def test_a_plugin_that_loads_has_no_problem_whatever_others_log() -> None:
     )
     assert plugin_result(done)["problem"] == ""
     compile(PLUGIN_PY, "PLUGIN_PY", "exec")
+
+
+async def test_logs_gives_the_last_lines_of_the_app_s_own_logs_and_names_the_ones_there_are(mac: MacApp) -> None:
+    b = mac.backend()
+    b.logs.mkdir(parents=True, exist_ok=True)
+    (b.logs / "app.log").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    (b.logs / "pgsql.log").touch()
+    assert b.read_log("app", 2) == "two\nthree" and b.read_log("app", 0) == ""
+    with pytest.raises(GeoctlError, match="there: app, pgsql"):
+        b.read_log("../../secret", 2)

@@ -4,6 +4,7 @@ Every command returns a Result. Text output prints its lines; JSON output prints
     {"ok": true, "command": "...", "data": {...}, "warnings": [...]}
 or, when the command failed or refused:
     {"ok": false, "command": "...", "error": {"code": "...", "message": "..."}, "warnings": [...]}
+with "refused": true in the error when Geoctl declined (exit code 3).
 """
 
 from __future__ import annotations
@@ -48,12 +49,21 @@ class Result:
     command: str = ""
 
 
+def result_doc(result: Result) -> dict[str, Any]:
+    return {"ok": True, "command": result.command, "data": result.data, "warnings": result.warnings}
+
+
+def error_doc(command: str, error: GeoctlError) -> dict[str, Any]:
+    refused = {"refused": True} if isinstance(error, Refused) else {}
+    said = {"code": error.code, "message": error.message, **refused}
+    return {"ok": False, "command": command, "error": said, "warnings": []}
+
+
 def emit(result: Result, as_json: bool, out: TextIO | None = None, err: TextIO | None = None) -> None:
     out = out or sys.stdout
     err = err or sys.stderr
     if as_json:
-        doc = {"ok": True, "command": result.command, "data": result.data, "warnings": result.warnings}
-        out.write(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n")
+        out.write(json.dumps(result_doc(result), indent=2, sort_keys=True, default=str) + "\n")
         return
     for line in result.lines:
         out.write(line + "\n")
@@ -67,7 +77,6 @@ def emit_error(
     out = out or sys.stdout
     err = err or sys.stderr
     if as_json:
-        doc = {"ok": False, "command": command, "error": {"code": error.code, "message": error.message}, "warnings": []}
-        out.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        out.write(json.dumps(error_doc(command, error), indent=2, sort_keys=True) + "\n")
         return
     err.write(f"geoctl: error: {error.message}\n")

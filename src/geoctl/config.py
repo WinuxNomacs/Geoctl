@@ -124,7 +124,12 @@ class Config:
         try:
             return self.installs[name]
         except KeyError:
-            raise GeoctlError("no_install", f"no install named {name!r} in {self.path}") from None
+            have = ", ".join(sorted(self.installs)) or "none yet"
+            raise GeoctlError(
+                "no_install",
+                f"Geoctl manages no install named {name!r} (there: {have}; settings: {self.path}). One that discover "
+                "found is managed after adopt, under the name it gets then",
+            ) from None
 
 
 def default_path(env: dict[str, str] | None = None, platform: str | None = None, home: Path | None = None) -> Path:

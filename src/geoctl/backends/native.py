@@ -64,6 +64,9 @@ def app_mode(command_line: str) -> tuple[str, int]:
     return "headless", int(m.group(1)) if m else HEADLESS_PORT
 
 
+LOG_READ = 2_000_000  # bytes from a log's end: enough for any tail worth reading
+
+
 class NativeBackend:
     KIND: ClassVar[str]
     APP: ClassVar[str]  # the app as this OS shows it
@@ -170,6 +173,18 @@ class NativeBackend:
                 f.write(f"{stamp} {line}\n")
         except OSError as e:
             self.note(f"could not write to {folder / 'geoctl.log'}: {e}")
+
+    def read_log(self, name: str, tail: int) -> str:
+        """The last lines of one of the app's own logs."""
+        self.require_installed()
+        there = {p.stem: p for p in sorted(self.logs.glob("*.log"))}
+        if name not in there:
+            raise GeoctlError("not_found", f"no log {name!r} in {self.logs} (there: {', '.join(there) or 'none'})")
+        with there[name].open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - LOG_READ))
+            lines = f.read().decode(errors="replace").splitlines()
+        return "\n".join(lines[-tail:] if tail > 0 else [])
 
     def require_installed(self) -> None:
         self.require_platform()
@@ -711,7 +726,8 @@ class NativeBackend:
             raise GeoctlError("not_running", "WebODM is not running: geoctl start first")
         await self.require_idle("installing a plugin (which restarts WebODM)", force)
         zip_path = Path(target)
-        if zip_path.suffix.lower() == ".zip" or zip_path.exists():
+        # Never an id because a file of that name happens to be in the current folder.
+        if zip_path.suffix.lower() == ".zip" or "/" in target or "\\" in target:
             if not zip_path.is_file():
                 raise GeoctlError("no_file", f"no file {zip_path}")
             sha = sha256 or net.sha256_file(zip_path)

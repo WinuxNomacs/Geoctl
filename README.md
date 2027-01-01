@@ -46,7 +46,44 @@ The agent needs a shell.
   npx skills add WinuxNomacs/Geoctl
   ```
 
-Geoctl refuses to interrupt a running task whoever asks. The rest is the agent's judgement, so read what it proposes before you agree.
+### As an MCP server, for apps without a shell
+
+`geoctl mcp` serves the same commands as tools to an AI app on this computer, such as Claude Desktop, over the
+[Model Context Protocol](https://modelcontextprotocol.io). The app starts it and talks to it through stdin and stdout: it opens no
+network port.
+
+- **Claude Desktop**, and other apps with a file of servers: add this to it (Claude Desktop: Settings > Developer > Edit Config), then
+  restart the app. If it does not find `uvx`, give its full path (`which uvx`, or `where uvx` on Windows).
+
+  ```json
+  {
+    "mcpServers": {
+      "geoctl": { "command": "uvx", "args": ["geoctl-cli", "mcp"] }
+    }
+  }
+  ```
+
+- **Claude Code** has a shell, so the skill above is enough. To use the server instead:
+
+  ```
+  claude mcp add geoctl -- uvx geoctl-cli mcp
+  ```
+
+Apps may start the server with few of your environment variables. If you set `GEOCTL_CONFIG`, `XDG_CONFIG_HOME` or `DOCKER_HOST`, give
+them in the server's `env` too, or the settings file with `"args": ["geoctl-cli", "mcp", "--config", "<full path>"]`. Otherwise the agent sees
+other settings than your terminal, and the two do not wait for each other. `geoctl config path` says which file your terminal uses.
+
+`--install <name>` after `mcp` names the install the tools use unless they are told another. The `guide` tool gives the agent the skill's pages.
+
+An action that changes something runs as a job of its own. If it takes longer than 45 seconds the agent gets the job's id and asks after it. It
+goes on when the app is closed; `job` finds it again later, and `job_stop` stops it in the middle.
+
+### What an agent may do
+
+Geoctl does not decide that: you do, with your instructions and your app's permission settings. Every command is there for an agent, those that lose
+something too: `restore` and `rollback` replace the database, and `--force` interrupts running work. Geoctl tells the agent what each one
+does and costs. By itself it refuses to interrupt a task without `--force`, and asks for nothing else. The server marks tools
+that only look, and tools that can lose something, for apps that treat them differently.
 
 ## Commands
 
@@ -72,7 +109,8 @@ Geoctl refuses to interrupt a running task whoever asks. The rest is the agent's
 | `geoctl doctor [--install N]` | Checks an install's health and suggests fixes, applying none: Docker, the checkout, settings against the containers, WebODM's fixed container names, the port, why containers stopped, GPU or CPU node, disk space, backups, plugins too new for this WebODM, the splat node, what is processing. A finding with a safe remedy names its fix id |
 | `geoctl fix <id> [--yes] [--force]` | The remedy for a doctor finding: without `--yes` it says what it would change and changes nothing; with `--yes` it applies it, then asks doctor again. `start`, `backup`, `readopt` (the settings take the containers' folders and port; the old file is kept as `.bak`), `splatnode-start`, `splatnode-connect`, `gpu-restart` (a restart after a CPU fallback). Refused while something is processing when the remedy would interrupt it, unless `--force` |
 | `geoctl wsl compact [--yes] [--force] [--distro D] [--geoctl CMD] [--cd DIR]` | Windows only: gives Windows back the space WSL2's virtual disks keep. Backs up the running installs and stops them (through the Geoctl inside the distro, run as `--geoctl` says, `geoctl` by default), trims the free space, stops Docker Desktop and WSL, compacts the distro's disk (`wsl --manage <distro> --compact`, WSL 3.0 or later) and Docker Desktop's data disk (`diskpart`, through one administrator prompt), then starts Docker Desktop and those installs again. Other stacks on Docker stay stopped. Without `--yes` it only says what it would do; refused while something is processing |
-| `geoctl logs [service] [--tail N] [--since T]` | A service's recent logs: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1` (read-only) |
+| `geoctl logs [service] [--tail N] [--since T]` | Recent logs (read-only). Docker: `webapp` (default), `worker`, `db`, `broker`, `node-odx-1`. Native apps: `app` (default), `NodeODX`, `pgsql`, without `--since` |
+| `geoctl mcp [--install N]` | Serves these commands to an AI app as an MCP server (above) |
 | `geoctl config path` | Prints where the settings file is |
 
 Every command takes `--json`, to print one JSON object for a program to read:
@@ -82,7 +120,11 @@ Every command takes `--json`, to print one JSON object for a program to read:
 {"ok": false, "command": "...", "error": {"code": "...", "message": "..."}, "warnings": []}
 ```
 
+An error of a refusal also has `"refused": true`.
+
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 refused (such as a stop while a task is processing).
+
+One command at a time changes an install: a second one is refused with `in_use`, and says what runs.
 
 `stop`, `restart` and `down` refuse while WebODM processes a task or the splat node trains, and when they cannot tell;
 `--force` goes on and interrupts the work. `start` refuses while another stack holds WebODM's fixed container names or
@@ -113,8 +155,8 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
   its stopped database folder beside the dump (`<dump>.db`), runs the installer silently (Windows asks once for
   administrator rights), puts the database copy back if the installer changed it, and starts the app, which migrates
   the database. The installer's log is `<dump>.install.log`.
-- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start. When
-  WebODM runs, the database is dumped first. A database copy is pruned with its dump.
+- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start.
+  The database as it is now is dumped first. A database copy is pruned with its dump.
 
 The app's credentials are read from its `data\.creds.json` and passed to its tools in their environment; Geoctl never
 prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier
@@ -150,7 +192,7 @@ Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple 
   `.geoctl-previous-WebODM.app` (1.5 GB) until the next upgrade. An app that cannot be replaced is started again as
   it was; macOS may ask to allow your terminal in System Settings > Privacy & Security > App Management.
 - `rollback`: the kept app and the database copy put back, without a download. Work done in WebODM since the upgrade is
-  not in that copy: when WebODM runs, the database is dumped first. A rollback that was cut off is finished by running it again.
+  not in that copy, so the database as it is now is dumped first. A rollback that was cut off is finished by running it again.
 
 ## What `discover` finds
 

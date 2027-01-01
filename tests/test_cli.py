@@ -1,3 +1,4 @@
+import argparse
 import io
 import json
 from pathlib import Path
@@ -90,3 +91,17 @@ def test_check_upgrade_and_rollback_of_a_native_install_go_to_the_native_backend
         code = main(["--config", str(path), command], runner=r, out=out, err=err)
         assert code == 3 and "Geoctl run on Windows" in err.getvalue(), command
     assert r.calls == []
+
+
+def test_progress_that_cannot_be_written_does_not_end_the_command() -> None:
+    from geoctl.cli import context
+    from tests.fakes import FakeRunner
+
+    class Full(io.StringIO):
+        def write(self, _: str) -> int:
+            raise OSError(28, "No space left on device")
+
+    closed = io.StringIO()
+    closed.close()
+    for to in (Full(), closed):
+        context(argparse.Namespace(), FakeRunner(), to, as_json=False).progress("restarting on the new version")

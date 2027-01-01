@@ -458,6 +458,17 @@ async def test_a_plugin_from_the_index_is_backed_up_checked_installed_and_webodm
     assert w.e.composed("stop") and len(w.e.composed("up")) == 2
 
 
+async def test_a_file_named_like_a_plugin_in_the_current_folder_is_never_installed_for_it(
+    world: tuple[World, docker.DockerBackend], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w, b = world
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "splatme").write_bytes(plugin_zip("evil"))
+    monkeypatch.chdir(tmp_path / "project")
+    assert (await w.upgrader(b).plugin_install("splatme"))["name"] == "splatme"
+    assert w.plugin_runs[-1]["GEOCTL_SHA256"] == net.sha256(ZIP)
+
+
 async def test_a_new_plugin_from_a_zip_is_installed_fresh(
     world: tuple[World, docker.DockerBackend], tmp_path: Path
 ) -> None:

@@ -135,17 +135,19 @@ class Runner:
 
 
 # CreateFlags: a console of its own (16) and out of the job object (0x1000000). What to run comes in the environment,
-# where nothing has to be quoted.
+# where nothing has to be quoted. .NET only: for the first cmdlet of a module PowerShell may look through all the
+# modules there are, which took 20 seconds from an app that gives its servers few variables.
 SPAWN_PS = """
 $ErrorActionPreference = 'Stop'
-$all = @(Get-ChildItem env: | Where-Object { $_.Name -notlike 'GEOCTL_RUN*' } |
-    ForEach-Object { "$($_.Name)=$($_.Value)" })
-$how = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{
-    CreateFlags = [uint32]16777232; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]$all }
-$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-    CommandLine = $env:GEOCTL_RUN; CurrentDirectory = $env:GEOCTL_RUN_IN; ProcessStartupInformation = $how }
+$given = [Environment]::GetEnvironmentVariables()
+$all = @(foreach ($name in $given.Keys) { if (-not $name.StartsWith('GEOCTL_RUN')) { $name + '=' + $given[$name] } })
+$how = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
+$how.CreateFlags = [uint32]16777232
+$how.ShowWindow = [uint16]0
+$how.EnvironmentVariables = [string[]]$all
+$made = ([wmiclass]'Win32_Process').Create($given['GEOCTL_RUN'], $given['GEOCTL_RUN_IN'], $how)
 if ($made.ReturnValue -ne 0) { throw "Win32_Process.Create answered $($made.ReturnValue)" }
-$made.ProcessId
+[Console]::Out.WriteLine($made.ProcessId)
 """
 
 END_GRACE = 10.0  # seconds to end in when asked

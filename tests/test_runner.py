@@ -120,8 +120,8 @@ async def test_a_program_is_started_outside_from_an_app_that_gives_few_variables
     run = subprocess.run(  # noqa: ASYNC221, S603
         [sys.executable, "-c", program], env=get_default_environment(), capture_output=True, text=True, timeout=70
     )
-    print(run.stdout, run.stderr)
     await there(said)
+    assert float(run.stdout.split()[-1]) < 10, run.stdout
 
 
 async def test_a_program_started_outside_an_app_s_job_object_has_our_environment_folder_and_session(

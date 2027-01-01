@@ -1,6 +1,7 @@
 import asyncio
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -103,6 +104,24 @@ async def test_what_a_program_left_behind_does_not_hold_up_the_end(tmp_path: Pat
     run.cancel()
     await asyncio.wait({run}, timeout=20)
     assert run.cancelled() and time.monotonic() - started < 4
+
+
+async def test_a_program_is_started_outside_from_an_app_that_gives_few_variables_too(tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("job objects are Windows'")
+    from mcp.client.stdio import get_default_environment
+
+    said = tmp_path / "said"
+    inner = f"open({str(said)!r}, 'w').write('x')"
+    program = (
+        "import asyncio, sys, time; from geoctl.runner import Runner; started = time.monotonic()\n"
+        f"print(asyncio.run(Runner().spawn_outside([sys.executable, '-c', {inner!r}])), time.monotonic() - started)"
+    )
+    run = subprocess.run(  # noqa: ASYNC221, S603
+        [sys.executable, "-c", program], env=get_default_environment(), capture_output=True, text=True, timeout=70
+    )
+    print(run.stdout, run.stderr)
+    await there(said)
 
 
 async def test_a_program_started_outside_an_app_s_job_object_has_our_environment_folder_and_session(

@@ -13,11 +13,11 @@ from geoctl.output import Refused
 from tests.fakes import FakeRunner
 
 HOLD = """
-import sys, time
+import os, sys, time
 from pathlib import Path
 from geoctl import locks
 with locks.only_one(Path(sys.argv[1]), ["prod"], "upgrade"):
-    print("held", flush=True)
+    print(os.getpid(), flush=True)
     time.sleep(60)
 """
 
@@ -44,15 +44,18 @@ def test_a_second_changing_command_is_refused_and_told_what_runs_until_the_first
         [sys.executable, "-c", HOLD, str(tmp_path / "locks")], stdout=subprocess.PIPE, text=True
     )
     try:
-        assert first.stdout and first.stdout.readline() == "held\n"
+        assert first.stdout
+        pid = first.stdout.readline().strip()  # not first.pid: on Windows a venv's python.exe only starts the real one
+        assert pid.isdigit()
         for command in (["stop"], ["restore", "x"], ["plugin", "install", "x"], ["fix", "start", "--yes"]):
             error = run(path, *command, "--install", "prod")["error"]
             assert error["code"] == "in_use" and error["refused"], command
-            assert "geoctl upgrade is still at work" in error["message"] and str(first.pid) in error["message"]
+            assert "geoctl upgrade is still at work" in error["message"] and f"PID {pid}" in error["message"]
         assert run(path, "stop", "--install", "other")["error"]["code"] != "in_use"
     finally:
         first.kill()
         first.wait()
+        first.stdout and first.stdout.read()  # until the real one is gone too
     assert run(path, "stop", "--install", "prod")["error"]["code"] != "in_use"
 
 

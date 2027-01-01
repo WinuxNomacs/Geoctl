@@ -244,7 +244,6 @@ async def test_a_changing_tool_runs_as_a_job_with_the_server_s_own_settings(tmp_
         ("restore", {}, "needs 'dump'"),
         ("restore", {"dump": "x.dump"}, "full path"),
         ("restore", {"dump": "--force"}, "begin with a dash"),
-        ("restore", {"dump": "~nobody-of-this-name/x.dump"}, "no home folder"),
         ("adopt", {"target": "--config=/x"}, "begin with a dash"),
         ("start", {"node": "tpu"}, "one of: gpu, cpu"),
         ("logs", {"tail": 0}, "from 1 to 2000"),
@@ -263,6 +262,12 @@ async def test_wrong_arguments_are_explained_to_the_agent_and_start_nothing(
     talk.jobs.wait = Jobs(tmp_path, FakeRunner()).wait  # type: ignore[method-assign]
     is_error, answer = await talk.call(tool, **args)
     assert is_error and why in answer["error"]["message"] and talk.jobs.started == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guesses a folder for any name")
+async def test_a_home_folder_nobody_has_is_explained_too(tmp_path: Path) -> None:
+    is_error, answer = await Talk(tmp_path).call("restore", dump="~nobody-of-this-name/x.dump")
+    assert is_error and "no home folder" in answer["error"]["message"]
 
 
 async def test_a_refusal_reaches_the_agent_as_one(tmp_path: Path) -> None:
@@ -364,7 +369,11 @@ async def test_the_official_client_gets_on_with_it_and_a_job_outlives_the_server
         await until(begun)
         call.cancel()
     (job,) = jobs.ids()
-    assert jobs.look(job)["state"] == "running"  # the app and its server are gone, the upgrade is not
+    await asyncio.sleep(1)
+    seen = jobs.look(job)
+    assert seen["state"] == "running" and "tied" not in str(seen), (
+        seen
+    )  # the app and its server are gone, the upgrade is not
     (home / "go").touch()
     result = (await jobs.wait(job, 20))["result"]
     assert result["ok"] and Path(result["data"]["cwd"]) == Path.home()  # not the folder the app has open

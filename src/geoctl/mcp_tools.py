@@ -92,7 +92,7 @@ class Tool:
 
 INSTALL: Schema = {
     "type": "string",
-    "description": "Which install, as `installs` names it. Needed when there are several.",
+    "description": "Which managed install, by its name in `installs` (not an id or folder from `discover`). Needed when there are several.",
 }
 TYPES: dict[str, type] = {"string": str, "integer": int, "boolean": bool, "array": list}
 

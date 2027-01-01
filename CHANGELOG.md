@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **`geoctl mcp`**, an MCP server for AI apps without a shell: every command as a tool, on this computer only. Long actions go on when
   the app is closed.

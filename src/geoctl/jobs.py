@@ -172,11 +172,7 @@ def main(argv: Sequence[str]) -> int:
     jobs = Jobs(Path(folder), Runner())
     if step == "start":
         me = [jobs.python, "-P", "-m", "geoctl", COMMAND, "run", folder, job]
-        pid = asyncio.run(jobs.runner.spawn(me))
-        if jobs.runner.tied:
-            with jobs.file(job, "log").open("a", encoding="utf-8") as log:
-                log.write("note: Windows kept this job tied to the app that asked for it: closing the app ends it\n")
-        return 0 if pid else 1
+        return 0 if asyncio.run(_start(jobs, job, me)) else 1
     # What `interrupt` sends reaches this process too. A function, since programs would inherit "ignore".
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, lambda *_: None)
@@ -192,6 +188,18 @@ def main(argv: Sequence[str]) -> int:
     finally:
         lock.let_go()
     return 0
+
+
+async def _start(jobs: Jobs, job: str, me: Sequence[str]) -> int | None:
+    if sys.platform == "win32":
+        pid, why = await jobs.runner.spawn_outside(me)
+        if pid:
+            return pid
+        with jobs.file(job, "log").open("a", encoding="utf-8") as log:
+            log.write(
+                f"note: closing the app that asked for this job ends it too: Windows did not start it apart: {why}\n"
+            )
+    return await jobs.runner.spawn(me)
 
 
 async def _run(jobs: Jobs, job: str, log: Any) -> dict[str, Any]:

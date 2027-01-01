@@ -120,7 +120,8 @@ async def test_a_program_started_outside_an_app_s_job_object_has_our_environment
         "open(sys.argv[1] + '.part', 'w').write(text); os.replace(sys.argv[1] + '.part', sys.argv[1])"
     )
     said = tmp_path / "said it"
-    assert await Runner().spawn_outside([sys.executable, "-c", program, str(said), 'a "b"'], cwd=str(tmp_path))
+    pid, why = await Runner().spawn_outside([sys.executable, "-c", program, str(said), 'a "b"'], cwd=str(tmp_path))
+    assert pid, why
     await there(said)
     import ctypes
 

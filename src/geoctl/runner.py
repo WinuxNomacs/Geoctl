@@ -37,9 +37,6 @@ class Runner:
     a database dump never passes through memory). The output file is made owner-only, since dumps hold password hashes.
     """
 
-    # Whether a program `spawn` started may end with the app that runs this one: nothing let it out.
-    tied = False
-
     async def run(
         self,
         args: Sequence[str],
@@ -112,26 +109,23 @@ class Runner:
             if sys.platform == "win32":
                 # A console that is never shown: without any, each console program it starts would open a window.
                 flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-                # Out of the job object an app may hold its programs in, which would end this one with the app.
-                with contextlib.suppress(PermissionError):
-                    return await asyncio.to_thread(start, flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
-                if pid := await self.spawn_outside(args, cwd=cwd):  # that job object lets nobody out
-                    return pid
-                self.tied = True
             return await asyncio.to_thread(start, flags)
         except FileNotFoundError:
             return None
 
-    async def spawn_outside(self, args: Sequence[str], *, cwd: str | None = None) -> int | None:
-        """Windows only: started by Windows' own management service, which is in no app's job object; None when it
-        does not do that. The program gets this one's environment, and a console that is never shown."""
+    async def spawn_outside(self, args: Sequence[str], *, cwd: str | None = None) -> tuple[int | None, str]:
+        """Windows only: started by Windows' own management service, out of the job object an app may hold its programs
+        in, which ends them with the app and often lets none of them out. Its PID, or None and the reason. The program
+        gets this one's environment, and a console that is never shown."""
         import subprocess
 
         what = {"GEOCTL_RUN": subprocess.list2cmdline(args), "GEOCTL_RUN_IN": cwd or str(Path.cwd())}
         shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", SPAWN_PS]
         done = await self.run(shell, timeout=45, env=what)
         pid = done.stdout.strip()
-        return int(pid) if done.ok and pid.isdigit() else None
+        if done.ok and pid.isdigit():
+            return int(pid), ""
+        return None, "no answer in time" if done.timed_out else " ".join(done.stderr.split())[:500] or "no reason given"
 
     async def run_as_admin(self, program: str, parameters: str, *, timeout: float | None = None) -> Completed:
         """Windows only: runs a program as administrator through one UAC prompt (say first that it is coming), and

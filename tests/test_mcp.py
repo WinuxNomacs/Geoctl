@@ -371,9 +371,8 @@ async def test_the_official_client_gets_on_with_it_and_a_job_outlives_the_server
     (job,) = jobs.ids()
     await asyncio.sleep(1)
     seen = jobs.look(job)
-    assert seen["state"] == "running" and "tied" not in str(seen), (
-        seen
-    )  # the app and its server are gone, the upgrade is not
+    if seen["state"] != "running" or "ends it too" in str(seen):  # the app and its server are gone, the job is not
+        pytest.fail(json.dumps(seen))
     (home / "go").touch()
     result = (await jobs.wait(job, 20))["result"]
     assert result["ok"] and Path(result["data"]["cwd"]) == Path.home()  # not the folder the app has open

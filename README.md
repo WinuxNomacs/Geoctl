@@ -69,6 +69,9 @@ network port.
   claude mcp add geoctl -- uvx geoctl-cli mcp
   ```
 
+`uvx` keeps using the version it fetched first. The server came with 0.2.0: if you ran an older Geoctl with `uvx`, or want a newer one
+later, run `uvx geoctl-cli@latest --version` once, then restart the app.
+
 Apps may start the server with few of your environment variables. If you set `GEOCTL_CONFIG`, `XDG_CONFIG_HOME` or `DOCKER_HOST`, give
 them in the server's `env` too, or the settings file with `"args": ["geoctl-cli", "mcp", "--config", "<full path>"]`. Otherwise the agent sees
 other settings than your terminal, and the two do not wait for each other. `geoctl config path` says which file your terminal uses.

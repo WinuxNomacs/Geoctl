@@ -114,6 +114,15 @@ async def test_a_module_in_the_folder_the_app_was_opened_in_is_not_run(
     assert (await jobs.wait(job, 20))["result"]["data"]["installs"] == {}
 
 
+async def test_a_job_started_a_second_time_does_not_do_its_work_again(jobs: Jobs) -> None:
+    """Windows may start a job and not say so in time: then it is started the other way too."""
+    job = await jobs.start("restart", ["quick"])
+    assert (await jobs.wait(job, 20))["state"] == "done"
+    again = await jobs.runner.run([jobs.python, "-P", "-m", "geoctl", "_job", "run", str(jobs.folder), job], timeout=20)
+    assert again.returncode == 1 and "Traceback" not in again.stderr, again.stderr
+    assert jobs.file(job, "log").read_text(encoding="utf-8").count("working on it") == 1
+
+
 async def test_a_job_that_cannot_be_started_says_so_and_leaves_nothing(jobs: Jobs) -> None:
     with pytest.raises(GeoctlError, match="could not start it"):
         await Jobs(jobs.folder, Runner(), python="no-such-python").start("backup", ["quick"])

@@ -179,6 +179,10 @@ def main(argv: Sequence[str]) -> int:
     else:
         signal.signal(signal.SIGINT, lambda *_: None)
     lock = locks.Lock(jobs.file(job, "lock"))
+    try:  # A job begins once: Windows may have started it without saying so in time, and `_start` then did so again.
+        os.close(os.open(lock.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return 1
     if not lock.take({"pid": os.getpid()}, wait=5):  # somebody looking holds it for a moment
         return 1
     try:

@@ -1,6 +1,6 @@
 [project]
 name = "geoctl-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Install, run, back up, upgrade and troubleshoot WebODM installs, from a terminal or an AI agent."
 readme = "README.md"
 license = "MIT"

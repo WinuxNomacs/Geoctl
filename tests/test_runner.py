@@ -103,3 +103,27 @@ async def test_what_a_program_left_behind_does_not_hold_up_the_end(tmp_path: Pat
     run.cancel()
     await asyncio.wait({run}, timeout=20)
     assert run.cancelled() and time.monotonic() - started < 4
+
+
+async def test_a_program_started_outside_an_app_s_job_object_has_our_environment_folder_and_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("job objects are Windows'")
+    monkeypatch.setenv("GX", "a 'quoted' value; $x")
+    session = (
+        "import ctypes; n = ctypes.c_ulong(); ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(n))"
+    )
+    program = (
+        f"import os, sys; {session}\n"
+        "text = repr((os.environ['GX'], os.getcwd(), n.value, 'GEOCTL_RUN' in os.environ, sys.argv[2]))\n"
+        "open(sys.argv[1] + '.part', 'w').write(text); os.replace(sys.argv[1] + '.part', sys.argv[1])"
+    )
+    said = tmp_path / "said it"
+    assert await Runner().spawn_outside([sys.executable, "-c", program, str(said), 'a "b"'], cwd=str(tmp_path))
+    await there(said)
+    import ctypes
+
+    mine = ctypes.c_ulong()
+    ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(mine))
+    assert said.read_text() == repr(("a 'quoted' value; $x", str(tmp_path), mine.value, False, 'a "b"'))

@@ -35,7 +35,7 @@ from geoctl.runner import Runner
 COMMAND = "_job"
 KEEP = 50
 # How long a job may take from being asked for to holding its lock, on a slow machine: after that it never began.
-BEGIN_TIMEOUT = 30.0
+BEGIN_TIMEOUT = 60.0
 JOB_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
 
@@ -172,7 +172,11 @@ def main(argv: Sequence[str]) -> int:
     jobs = Jobs(Path(folder), Runner())
     if step == "start":
         me = [jobs.python, "-P", "-m", "geoctl", COMMAND, "run", folder, job]
-        return 0 if asyncio.run(jobs.runner.spawn(me)) else 1
+        pid = asyncio.run(jobs.runner.spawn(me))
+        if jobs.runner.tied:
+            with jobs.file(job, "log").open("a", encoding="utf-8") as log:
+                log.write("note: Windows kept this job tied to the app that asked for it: closing the app ends it\n")
+        return 0 if pid else 1
     # What `interrupt` sends reaches this process too. A function, since programs would inherit "ignore".
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, lambda *_: None)

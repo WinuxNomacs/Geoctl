@@ -653,7 +653,8 @@ class Upgrader:
         await b.require_startable()
         await b.require_idle("installing a plugin (which restarts WebODM)", force)
         zip_path = Path(target)
-        if zip_path.suffix.lower() == ".zip" or zip_path.exists():
+        # Never an id because a file of that name happens to be in the current folder.
+        if zip_path.suffix.lower() == ".zip" or "/" in target or "\\" in target:
             if not zip_path.is_file():
                 raise GeoctlError("no_file", f"no file {zip_path}")
             sha = sha256 or net.sha256_file(zip_path)

@@ -69,6 +69,10 @@ network port.
   claude mcp add geoctl -- uvx geoctl-cli mcp
   ```
 
+Apps may start the server with few of your environment variables. If you set `GEOCTL_CONFIG`, `XDG_CONFIG_HOME` or `DOCKER_HOST`, give
+them in the server's `env` too, or the settings file with `"args": ["geoctl-cli", "mcp", "--config", "<full path>"]`. Otherwise the agent sees
+other settings than your terminal, and the two do not wait for each other. `geoctl config path` says which file your terminal uses.
+
 `--install <name>` after `mcp` names the install the tools use unless they are told another. The `guide` tool gives the agent the skill's pages.
 
 An action that changes something runs as a job of its own. If it takes longer than 45 seconds the agent gets the job's id and asks after it. It
@@ -151,8 +155,8 @@ Managed by Geoctl run on Windows (a Geoctl in WSL lists it and leaves it alone),
   its stopped database folder beside the dump (`<dump>.db`), runs the installer silently (Windows asks once for
   administrator rights), puts the database copy back if the installer changed it, and starts the app, which migrates
   the database. The installer's log is `<dump>.install.log`.
-- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start. When
-  WebODM runs, the database is dumped first. A database copy is pruned with its dump.
+- `rollback`: the previous release's installer, then the database copy from before the upgrade, then a start.
+  The database as it is now is dumped first. A database copy is pruned with its dump.
 
 The app's credentials are read from its `data\.creds.json` and passed to its tools in their environment; Geoctl never
 prints them. Never run the app's uninstaller without a copy of `resources\app\data`: an install made by an earlier
@@ -188,7 +192,7 @@ Managed by Geoctl run on that Mac. The app exists since WebODM 4.1.2, for Apple 
   `.geoctl-previous-WebODM.app` (1.5 GB) until the next upgrade. An app that cannot be replaced is started again as
   it was; macOS may ask to allow your terminal in System Settings > Privacy & Security > App Management.
 - `rollback`: the kept app and the database copy put back, without a download. Work done in WebODM since the upgrade is
-  not in that copy: when WebODM runs, the database is dumped first. A rollback that was cut off is finished by running it again.
+  not in that copy, so the database as it is now is dumped first. A rollback that was cut off is finished by running it again.
 
 ## What `discover` finds
 

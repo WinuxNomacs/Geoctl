@@ -10,6 +10,14 @@ import pytest
 from geoctl.runner import Runner
 
 
+async def there(path: Path) -> None:
+    for _ in range(500):
+        if path.exists():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{path} did not appear")
+
+
 async def test_a_program_answers_its_exit_code_and_output() -> None:
     done = await Runner().run(
         [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"]
@@ -67,3 +75,31 @@ async def test_a_program_left_running_is_not_in_the_session_that_ends_with_its_s
     finally:
         os.kill(pid, signal.SIGKILL)
         await asyncio.to_thread(os.waitpid, pid, 0)
+
+
+async def test_a_program_nobody_waits_for_any_more_may_put_its_things_in_order(tmp_path: Path) -> None:
+    """git leaves its lock file when it is killed, and every later git command fails on it."""
+    if sys.platform == "win32":
+        pytest.skip("Windows has no way to ask")
+    lock = tmp_path / "index.lock"
+    program = (
+        "import signal, sys, time, pathlib\nlock = pathlib.Path(sys.argv[1])\n"
+        "def end(*_):\n    lock.unlink()\n    sys.exit(1)\n"
+        "signal.signal(signal.SIGTERM, end)\nlock.touch()\ntime.sleep(30)\n"
+    )
+    run = asyncio.create_task(Runner().run([sys.executable, "-c", program, str(lock)]))
+    await there(lock)
+    run.cancel()
+    await asyncio.wait({run}, timeout=8)
+    assert run.cancelled() and not lock.exists()
+
+
+async def test_what_a_program_left_behind_does_not_hold_up_the_end(tmp_path: Path) -> None:
+    child = f"import time, pathlib; pathlib.Path({str(tmp_path / 'begun')!r}).touch(); time.sleep(6)"
+    program = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    run = asyncio.create_task(Runner().run([sys.executable, "-c", program]))
+    await there(tmp_path / "begun")
+    started = time.monotonic()
+    run.cancel()
+    await asyncio.wait({run}, timeout=20)
+    assert run.cancelled() and time.monotonic() - started < 4

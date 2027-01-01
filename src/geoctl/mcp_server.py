@@ -62,6 +62,7 @@ class Server:
         self.tools = mcp_tools.available(platform)
         self.wait = wait
         self.at_work: dict[str | int, asyncio.Task[None]] = {}
+        self.starting: set[asyncio.Task[str]] = set()
 
     def receive(self, line: bytes) -> None:
         """One message; a request is answered by a task of its own, so that a slow one holds up no other."""
@@ -172,7 +173,10 @@ class Server:
 
                 return await cli.answer(words, self.runner)
             # Shielded: a job that is being started when its caller gives up is started all the same, or not at all.
-            job = await asyncio.shield(self.jobs.start(tool.name, words))
+            starting = asyncio.create_task(self.jobs.start(tool.name, words))
+            self.starting.add(starting)
+            starting.add_done_callback(self.starting.discard)
+            job = await asyncio.shield(starting)
             return self.outcome(await self.jobs.wait(job, self.wait))
         except GeoctlError as e:
             return error(e.code, e.message)
@@ -274,6 +278,8 @@ async def serve(source: int, sink: int, make: Callable[[Callable[[Message], None
         await asyncio.wait(list(server.at_work.values()), timeout=1)
     for task in list(server.at_work.values()):
         task.cancel()
+    if server.starting:  # a job on its way: its record is written, its process must follow
+        await asyncio.wait(list(server.starting))
     answers.put(None)
     await asyncio.to_thread(writer.join, 1)
 
@@ -298,6 +304,14 @@ def main(config_file: str | None, install: str | None) -> int:
     runner = Runner()
     jobs = Jobs(settings.parent / "jobs", runner)
     source, sink = claim_pipes()
+    # Not the folder the app has open: Windows looks for programs there first, and a job would keep it in use.
+    os.chdir(Path.home())
+
+    async def session() -> None:
+        await serve(source, sink, lambda send: Server(send, jobs, runner, options=options))
+        # At once: a download that somebody asked for and left would hold up Python's own exit for up to a minute.
+        os._exit(EXIT_OK)
+
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(serve(source, sink, lambda send: Server(send, jobs, runner, options=options)))
+        asyncio.run(session())
     return EXIT_OK

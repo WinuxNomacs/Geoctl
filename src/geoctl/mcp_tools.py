@@ -128,7 +128,10 @@ def path(args: Args, name: str, flag: str = "") -> list[str]:
         return []
     given = args[name]
     if given.startswith("~"):
-        given = str(Path(given).expanduser())
+        try:
+            given = str(Path(given).expanduser())
+        except RuntimeError:  # ~somebody, who is not there
+            raise GeoctlError("usage", f"{name}: no home folder for {args[name]!r}") from None
     if not config.FULL_PATH.match(given):
         raise GeoctlError("usage", f"{name} should be a full path, not {args[name]!r}")
     return [f"{flag}={given}"] if flag else [given]
@@ -318,6 +321,7 @@ TOOLS: tuple[Tool, ...] = (
         on_node("start"),
         {"node": NODE, "force": yes_or_no(FORCE)},
         changes=True,
+        destructive=True,
         idempotent=True,
     ),
     Tool(
@@ -357,6 +361,7 @@ TOOLS: tuple[Tool, ...] = (
         "must run and may go on processing. The newest five are kept: an older one is deleted, except the one a rollback needs.",
         words("backup"),
         changes=True,
+        destructive=True,  # it deletes the oldest
     ),
     Tool(
         "restore",
@@ -386,7 +391,7 @@ TOOLS: tuple[Tool, ...] = (
         "rollback",
         "Undo the last upgrade",
         "Goes back to the version and the database from before the last upgrade. Everything done in WebODM since that upgrade is lost from "
-        "it; Geoctl first saves the present database to a file and says where, when WebODM runs. For a new version that does not work. "
+        "it; Geoctl first saves the present database to a file and says where. For a new version that does not work. "
         "Can be done once per upgrade. Refused while something is processing.",
         forced("rollback"),
         {

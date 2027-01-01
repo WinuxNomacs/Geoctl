@@ -212,7 +212,7 @@ def test_the_tools_that_change_something_are_marked_and_the_ones_that_lose_somet
         *("keep_awake_status", "wsl_compact_preview", "job", "guide"),
     }
     harmless = {n for n, m in marks.items() if not m["readOnlyHint"] and not m["destructiveHint"]}
-    assert harmless == {"adopt", "install", "start", "backup", "keep_awake"}
+    assert harmless == {"adopt", "install", "keep_awake"}
     for tool in every_tool():
         assert tool.changes or "--yes" not in tool.command({n: EXAMPLES[n] for n in tool.required})
         if "force" in tool.properties:
@@ -244,6 +244,7 @@ async def test_a_changing_tool_runs_as_a_job_with_the_server_s_own_settings(tmp_
         ("restore", {}, "needs 'dump'"),
         ("restore", {"dump": "x.dump"}, "full path"),
         ("restore", {"dump": "--force"}, "begin with a dash"),
+        ("restore", {"dump": "~nobody-of-this-name/x.dump"}, "no home folder"),
         ("adopt", {"target": "--config=/x"}, "begin with a dash"),
         ("start", {"node": "tpu"}, "one of: gpu, cpu"),
         ("logs", {"tail": 0}, "from 1 to 2000"),
@@ -365,7 +366,8 @@ async def test_the_official_client_gets_on_with_it_and_a_job_outlives_the_server
     (job,) = jobs.ids()
     assert jobs.look(job)["state"] == "running"  # the app and its server are gone, the upgrade is not
     (home / "go").touch()
-    assert (await jobs.wait(job, 20))["result"]["ok"]
+    result = (await jobs.wait(job, 20))["result"]
+    assert result["ok"] and Path(result["data"]["cwd"]) == Path.home()  # not the folder the app has open
 
 
 def test_the_server_ends_when_its_app_does_and_prints_nothing_but_answers(home: Path) -> None:
@@ -375,6 +377,18 @@ def test_the_server_ends_when_its_app_does_and_prints_nothing_but_answers(home: 
     assert done.returncode == 0 and time.monotonic() - started < 15
     answers = [json.loads(line) for line in done.stdout.splitlines()]
     assert sorted(str(a["id"]) for a in answers) == ["0", "1", "2", "None"]
+
+
+def test_a_download_nobody_waits_for_does_not_keep_the_server_alive(home: Path) -> None:
+    slow = (
+        "import asyncio, time\nfrom geoctl import cli\n"
+        "async def answer(*_):\n    await asyncio.to_thread(time.sleep, 20)\ncli.answer = answer\n"
+    )
+    (home / "python" / "sitecustomize.py").write_text(slow, encoding="utf-8")
+    ask = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check"}}\n'
+    started = time.monotonic()
+    done = subprocess.run(command(home), input=ask, capture_output=True, timeout=40)  # noqa: S603
+    assert done.returncode == 0 and time.monotonic() - started < 12
 
 
 def test_a_client_that_never_reads_its_answers_cannot_keep_the_server_alive(home: Path) -> None:

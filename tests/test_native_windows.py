@@ -506,6 +506,20 @@ async def test_a_plugin_from_the_index_is_its_prebuilt_zip_installed_after_a_bac
     assert names.index("pg_dump.exe") < names.index("taskkill.exe") < names.index("(spawn)") and app.running
 
 
+async def test_a_file_named_like_a_plugin_in_the_current_folder_is_never_installed_for_it(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.start_app()
+    b = app.backend()
+    b.fetch = index_fetch(plugin_zip())
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "tweakui").write_bytes(plugin_zip("evil"))
+    monkeypatch.chdir(tmp_path / "project")
+    await b.plugin_install("tweakui")
+    assert not (app.app / "data/media/plugins/evil").exists()
+    assert (app.app / "data/media/plugins/tweakui/manifest.json").exists()
+
+
 async def test_a_plugin_zip_given_by_path_is_installed_and_left_where_it_was(app: App, tmp_path: Path) -> None:
     app.start_app()
     given = tmp_path / "geojson.zip"

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import os
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,9 +79,7 @@ class Runner:
                     timed_out=True,
                 )
             except asyncio.CancelledError:  # nobody waits for it any more
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
+                await _end(proc)
                 raise
         return Completed(
             tuple(args),
@@ -91,7 +90,7 @@ class Runner:
 
     async def spawn(self, args: Sequence[str], *, cwd: str | None = None) -> int | None:
         """Starts a program that keeps running (an app that serves until it is quit) without waiting for it, detached
-        from this process and its console; its PID, or None when it is not there."""
+        from this process and its terminal; its PID, or None when it is not there."""
         import subprocess
 
         def start(flags: int) -> int:
@@ -108,7 +107,8 @@ class Runner:
         flags = 0
         try:
             if sys.platform == "win32":
-                flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                # A console that is never shown: without any, each console program it starts would open a window.
+                flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
                 # Out of the job object an app may hold its programs in, which would end this one with the app.
                 with contextlib.suppress(PermissionError):
                     return await asyncio.to_thread(start, flags | subprocess.CREATE_BREAKAWAY_FROM_JOB)
@@ -121,6 +121,26 @@ class Runner:
         waits for it. Only its exit code comes back. `parameters` is the command line after the program, as Windows
         passes it on (quoted by the caller: cmd.exe and other programs parse it their own way)."""
         return await asyncio.to_thread(_run_as_admin, program, parameters, timeout)
+
+
+END_GRACE = 10.0  # seconds to end in when asked
+
+
+async def _end(proc: asyncio.subprocess.Process) -> None:
+    """Asks a program to end, then makes it: git removes its lock files when asked, and leaves them when killed (then
+    the next git command fails). Looks at the exit code and does not wait(): that also waits for whatever the program
+    started and left behind with its output."""
+    for end, grace in ((proc.terminate, END_GRACE), (proc.kill, END_GRACE)):
+        with contextlib.suppress(ProcessLookupError):
+            end()
+        until = time.monotonic() + grace
+        while proc.returncode is None and time.monotonic() < until:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        if proc.returncode is not None:
+            break
+    transport = getattr(proc, "_transport", None)  # asyncio has no public way to let go of the pipes
+    if transport is not None:
+        transport.close()
 
 
 SW_HIDE = 0

@@ -16,9 +16,14 @@ from geoctl.output import GeoctlError
 from geoctl.runner import Runner
 
 # Python runs a module of this name at its start: in the job's process it puts a command of ours in place of Geoctl's.
+# A program that runs another one, which does its work in the end.
+WORK = "import sys, time; open(sys.argv[1] + '.begun', 'w'); time.sleep(3); open(sys.argv[1], 'w')"
+TREE = "import subprocess, sys; subprocess.run([sys.executable, '-c', sys.argv[1], sys.argv[2]])"
 STAND_IN = """
-import asyncio, os
+import asyncio, os, sys
 from geoctl import cli
+
+WORK, TREE = {WORK!r}, {TREE!r}
 
 async def answer(argv, runner, progress=None):
     what = argv[0]
@@ -30,10 +35,12 @@ async def answer(argv, runner, progress=None):
     if what == "wait":
         while not os.path.exists(argv[1]):
             await asyncio.sleep(0.05)
+    if what == "tree":
+        await runner.run([sys.executable, "-c", TREE, WORK, argv[1]])
     return {"ok": True, "command": what, "data": {"cwd": os.getcwd()}, "warnings": []}
 
 cli.answer = answer
-"""
+""".replace("{WORK!r}", repr(WORK)).replace("{TREE!r}", repr(TREE))
 
 
 @pytest.fixture
@@ -81,6 +88,18 @@ async def test_a_job_can_be_stopped_in_the_middle(jobs: Jobs, tmp_path: Path) ->
     jobs.stop(job)
     result = (await jobs.wait(job, 20))["result"]
     assert result["error"]["code"] == "interrupted"
+
+
+async def test_stopping_a_job_stops_the_programs_its_programs_run_too(jobs: Jobs, tmp_path: Path) -> None:
+    job = await jobs.start("splatnode", ["tree", str(tmp_path / "work")])
+    for _ in range(200):
+        if (tmp_path / "work.begun").exists():
+            break
+        await asyncio.sleep(0.05)
+    jobs.stop(job)
+    assert (await jobs.wait(job, 20))["result"]["error"]["code"] == "interrupted"
+    await asyncio.sleep(3)
+    assert not (tmp_path / "work").exists()
 
 
 async def test_a_module_in_the_folder_the_app_was_opened_in_is_not_run(

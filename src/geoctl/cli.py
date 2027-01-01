@@ -7,7 +7,7 @@ import asyncio
 import shlex
 import sys
 from collections.abc import Callable, Coroutine, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -63,8 +63,9 @@ class Context:
         """To stderr as it happens, for a person; with --json, warnings go in the result instead."""
         to = self.progress_to if self.as_json else self.err
         if to is not None:
-            to.write(f"geoctl: {line}\n")
-            to.flush()
+            with suppress(OSError, ValueError):  # a full disk or a closed terminal must not end an upgrade half way
+                to.write(f"geoctl: {line}\n")
+                to.flush()
 
 
 Handler = Callable[[Context], Coroutine[Any, Any, Result]]

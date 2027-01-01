@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sys
 import traceback
 from collections.abc import Sequence
@@ -172,6 +173,11 @@ def main(argv: Sequence[str]) -> int:
     if step == "start":
         me = [jobs.python, "-P", "-m", "geoctl", COMMAND, "run", folder, job]
         return 0 if asyncio.run(jobs.runner.spawn(me)) else 1
+    # What `interrupt` sends reaches this process too. A function, since programs would inherit "ignore".
+    if sys.platform == "win32":
+        signal.signal(signal.SIGBREAK, lambda *_: None)
+    else:
+        signal.signal(signal.SIGINT, lambda *_: None)
     lock = locks.Lock(jobs.file(job, "lock"))
     if not lock.take({"pid": os.getpid()}, wait=5):  # somebody looking holds it for a moment
         return 1
@@ -192,7 +198,8 @@ async def _run(jobs: Jobs, job: str, log: Any) -> dict[str, Any]:
     stop = jobs.file(job, "stop")
     while not (await asyncio.wait({work}, timeout=0.5))[0]:
         if stop.exists():
-            work.cancel()
+            interrupt()
+            work.cancel()  # before the command sees its program fail, and starts to put things right
             await asyncio.wait({work})
             break
     try:
@@ -203,6 +210,14 @@ async def _run(jobs: Jobs, job: str, log: Any) -> dict[str, Any]:
     except Exception as e:
         log.write(traceback.format_exc())
         return error("crashed", f"Geoctl failed in a way it does not know ({type(e).__name__}: {e})")
+
+
+def interrupt() -> None:
+    """Ctrl+C for the programs this job runs, and for those they run: cancelling reaches only the first ones."""
+    if sys.platform == "win32":
+        os.kill(0, signal.CTRL_BREAK_EVENT)  # 0: all that share this job's own console
+    elif os.getpgrp() == os.getpid():  # a job leads a group of its own; never signal another's
+        os.killpg(os.getpid(), signal.SIGINT)
 
 
 def error(code: str, message: str) -> dict[str, Any]:
